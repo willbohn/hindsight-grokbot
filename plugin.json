@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "hindsight-memory",
-  "version": "0.1.0",
-  "description": "Self-hosted Hindsight memory plugin for Grok Bot and Cursor: retain, recall, reflect, living pages/mental models, directives, plus built-in self-hosted health, queue recovery, consolidation, and LLM-trace TLC tools.",
+  "version": "0.2.0",
+  "description": "Self-hosted Hindsight memory plugin for Grok Bot and Cursor: retain, recall, reflect, living pages/mental models, directives, bank bootstrap, plus built-in self-hosted health, queue recovery, consolidation, and LLM-trace TLC tools.",
   "author": {
     "name": "Will Bohn"
   },
@@ -18,7 +18,8 @@
   ],
   "extensions": {
     "com.willbohn.hindsight-memory": {
-      "configuration": "Set HINDSIGHT_API_URL (default http://localhost:8888) and HINDSIGHT_BANK_ID (default 'default') in the environment that launches the MCP server. Optional: HINDSIGHT_API_KEY (Bearer token if auth is enabled on your self-hosted instance), HINDSIGHT_TIMEOUT_SECS (or HINDSIGHT_TIMEOUT, default 30), HINDSIGHT_RETAIN_TAGS (comma-separated default tags), HINDSIGHT_RETAIN_CONTEXT (default retain context label). Unexpanded ${VAR} placeholders in mcp.json are safely ignored."
+      "configuration": "Set HINDSIGHT_API_URL (default http://localhost:8888) and HINDSIGHT_BANK_ID (default 'default') in the environment that launches the MCP server. Optional: HINDSIGHT_API_KEY (Bearer token if auth is enabled on your self-hosted instance), HINDSIGHT_TIMEOUT_SECS (or HINDSIGHT_TIMEOUT, default 30), HINDSIGHT_MAX_RESPONSE_CHARS (default 60000), HINDSIGHT_RETAIN_TAGS (comma-separated default tags), HINDSIGHT_RETAIN_CONTEXT (default retain context label). Unexpanded VAR placeholders in mcp.json are safely ignored."
     }
-  }
+  },
+  "repository": "https://github.com/willbohn/hindsight-grokbot"
 }
