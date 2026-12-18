@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "hindsight-memory": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server/index.mjs"
+      ],
+      "cwd": "${PLUGIN_ROOT}",
+      "env": {
+        "HINDSIGHT_API_URL": "${HINDSIGHT_API_URL}",
+        "HINDSIGHT_BANK_ID": "${HINDSIGHT_BANK_ID}",
+        "HINDSIGHT_API_KEY": "${HINDSIGHT_API_KEY}",
+        "HINDSIGHT_TIMEOUT_SECS": "${HINDSIGHT_TIMEOUT_SECS}",
+        "HINDSIGHT_RETAIN_TAGS": "${HINDSIGHT_RETAIN_TAGS}",
+        "HINDSIGHT_RETAIN_CONTEXT": "${HINDSIGHT_RETAIN_CONTEXT}"
+      }
+    }
+  }
+}
