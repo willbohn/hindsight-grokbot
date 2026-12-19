@@ -3,10 +3,15 @@
 // Endpoints and schemas verified against vectorize-io/hindsight hindsight-api-slim/hindsight_api/api/http.py.
 
 const SERVER_NAME = "hindsight-memory";
-const SERVER_VERSION = "0.1.0";
+const SERVER_VERSION = "0.2.0";
 const DEFAULT_API_URL = "http://localhost:8888";
 const DEFAULT_BANK_ID = "default";
 const DEFAULT_TIMEOUT_SECS = 30;
+const DEFAULT_MAX_RESPONSE_CHARS = 60000;
+const MAX_ERROR_DETAIL_CHARS = 500;
+// MCP protocol revisions this server knows. initialize echoes the client's revision when
+// supported; otherwise it answers with the newest revision the server supports.
+const SUPPORTED_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 // ---------- config ----------
 function envValue(name) {
@@ -19,7 +24,7 @@ function envValue(name) {
 }
 
 function getConfig() {
-  const apiUrl = (envValue("HINDSIGHT_API_URL") || DEFAULT_API_URL).replace(/\/+$/, "");
+  const apiUrl = normalizeApiUrl(envValue("HINDSIGHT_API_URL") || DEFAULT_API_URL);
   const bankId = envValue("HINDSIGHT_BANK_ID") || DEFAULT_BANK_ID;
   const apiKey = envValue("HINDSIGHT_API_KEY");
   const rawTimeout = envValue("HINDSIGHT_TIMEOUT_SECS") || envValue("HINDSIGHT_TIMEOUT");
@@ -31,7 +36,30 @@ function getConfig() {
     ? rawTags.split(",").map((s) => s.trim()).filter(Boolean)
     : [];
   const defaultRetainContext = envValue("HINDSIGHT_RETAIN_CONTEXT");
-  return { apiUrl, bankId, apiKey, timeoutSecs, defaultRetainTags, defaultRetainContext };
+  const rawMax = envValue("HINDSIGHT_MAX_RESPONSE_CHARS");
+  const maxResponseChars = rawMax && Number.isFinite(Number(rawMax)) && Number(rawMax) >= 2000
+    ? Math.floor(Number(rawMax))
+    : DEFAULT_MAX_RESPONSE_CHARS;
+  return { apiUrl, bankId, apiKey, timeoutSecs, defaultRetainTags, defaultRetainContext, maxResponseChars };
+}
+
+// Accepts bare hosts ("hindsight.tailnet:8888" -> http://...), strips trailing slashes and
+// query/hash, and strips a trailing "/mcp" or "/mcp/<bank>" path copied from a built-in MCP URL.
+function normalizeApiUrl(raw) {
+  let u = String(raw).trim();
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = "http://" + u;
+  let parsed;
+  try {
+    parsed = new URL(u);
+  } catch {
+    throw new ToolError("config", `HINDSIGHT_API_URL is not a valid URL: ${raw}`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new ToolError("config", `HINDSIGHT_API_URL must use http:// or https:// (got ${parsed.protocol})`);
+  }
+  let path = parsed.pathname.replace(/\/+$/, "");
+  path = path.replace(/\/mcp(?:\/[^/]*)?\/?$/, "");
+  return parsed.origin + path;
 }
 
 class ToolError extends Error {
@@ -47,7 +75,10 @@ function encodeSegment(s) {
 }
 
 function encodeDocPath(docId) {
-  return String(docId).split("/").map(encodeURIComponent).join("/");
+  return String(docId)
+    .split("/")
+    .map((seg) => (seg === "." ? "%2E" : seg === ".." ? "%2E%2E" : encodeURIComponent(seg)))
+    .join("/");
 }
 
 function resolveBank(args, cfg) {
@@ -72,6 +103,48 @@ function buildQuery(params) {
   return s ? "?" + s : "";
 }
 
+function clip(s, n = MAX_ERROR_DETAIL_CHARS) {
+  const t = String(s).replace(/\s+/g, " ").trim();
+  return t.length > n ? t.slice(0, n) + `… [${t.length} chars total]` : t;
+}
+
+function looksLikeHtml(text, contentType) {
+  return /text\/html/i.test(contentType || "") || /^\s*(<!doctype html|<html|<head|<body)/i.test(text || "");
+}
+
+function htmlTitle(text) {
+  const m = /<title[^>]*>([^<]*)<\/title>/i.exec(text || "") || /<h1[^>]*>([^<]*)<\/h1>/i.exec(text || "");
+  return m ? m[1].trim() : "";
+}
+
+function networkHint(code, apiUrl) {
+  switch (code) {
+    case "ECONNREFUSED":
+      return "Connection refused: is the Hindsight API running and listening on this host/port (default 8888)? In Docker, check the published port and that the container is up (`docker ps`).";
+    case "ENOTFOUND":
+    case "EAI_AGAIN":
+      return "Host name did not resolve: check HINDSIGHT_API_URL spelling, DNS, or Tailscale/MagicDNS connectivity.";
+    case "EHOSTUNREACH":
+    case "ENETUNREACH":
+      return "Host unreachable: check the network route, VPN, or Tailscale connection to the Hindsight host.";
+    case "ETIMEDOUT":
+    case "UND_ERR_CONNECT_TIMEOUT":
+      return "Connection timed out: check firewall rules, reverse proxy, or Tailscale ACLs between this host and Hindsight.";
+    case "UND_ERR_SOCKET":
+      return "Connection closed before a response: the host may be down, the port may not be the Hindsight API, or a proxy/tunnel in between dropped it. Check HINDSIGHT_API_URL and that Hindsight is running.";
+    case "ECONNRESET":
+      return "Connection reset by the server or a proxy: check reverse-proxy logs and whether Hindsight restarted.";
+    case "CERT_HAS_EXPIRED":
+    case "DEPTH_ZERO_SELF_SIGNED_CERT":
+    case "SELF_SIGNED_CERT_IN_CHAIN":
+    case "UNABLE_TO_VERIFY_LEAF_SIGNATURE":
+    case "ERR_TLS_CERT_ALTNAME_INVALID":
+      return "TLS certificate problem: fix the reverse-proxy certificate, or use a trusted certificate (e.g. Tailscale HTTPS).";
+    default:
+      return `Check that Hindsight is reachable at ${apiUrl} from the machine running this MCP server (HINDSIGHT_API_URL).`;
+  }
+}
+
 async function hsFetch(cfg, method, path, { query, body, timeoutSecs } = {}) {
   const url = cfg.apiUrl + path + buildQuery(query);
   const headers = { Accept: "application/json" };
@@ -82,40 +155,109 @@ async function hsFetch(cfg, method, path, { query, body, timeoutSecs } = {}) {
     payload = JSON.stringify(body);
   }
   const controller = new AbortController();
-  const ms = Math.round((timeoutSecs || cfg.timeoutSecs) * 1000);
+  const secs = timeoutSecs || cfg.timeoutSecs;
+  const ms = Math.round(secs * 1000);
+  // The timer stays armed until the body is fully read, so a stalled body also times out.
   const timer = setTimeout(() => controller.abort(), ms);
+  const timeoutError = () =>
+    new ToolError(
+      "timeout",
+      `Hindsight request timed out after ${ms}ms: ${method} ${path}. The server may be busy (LLM-backed retain/reflect/consolidation can be slow); retry, use async=true for retain, or raise HINDSIGHT_TIMEOUT_SECS.`
+    );
   let res;
+  let text;
   try {
-    res = await fetch(url, { method, headers, body: payload, signal: controller.signal });
-  } catch (err) {
-    clearTimeout(timer);
-    if (err && err.name === "AbortError") {
-      throw new ToolError("timeout", `Hindsight request timed out after ${ms}ms: ${method} ${path}`);
+    try {
+      res = await fetch(url, { method, headers, body: payload, signal: controller.signal, redirect: "follow" });
+    } catch (err) {
+      if (controller.signal.aborted) throw timeoutError();
+      // Walk the cause chain: proxies/tunnels may wrap the underlying socket error.
+      let code = err?.code || "";
+      for (let c = err?.cause, depth = 0; c && depth < 5; c = c.cause, depth++) {
+        if (c.code && (!code || code.startsWith("UND_ERR"))) code = c.code;
+      }
+      if (!code && err?.cause?.code) code = err.cause.code;
+      const causeMsg = err?.cause?.message && err.cause.message !== err.message ? ` (${err.cause.message})` : "";
+      throw new ToolError(
+        "network",
+        `Cannot reach Hindsight at ${cfg.apiUrl}: ${err && err.message ? err.message : String(err)}${code ? ` [${code}]` : ""}${causeMsg}. ${networkHint(code, cfg.apiUrl)}`,
+        code ? { code } : undefined
+      );
     }
-    throw new ToolError("network", `Cannot reach Hindsight at ${cfg.apiUrl}: ${err && err.message ? err.message : String(err)}`);
+    try {
+      text = await res.text();
+    } catch (err) {
+      if (controller.signal.aborted) throw timeoutError();
+      throw new ToolError("network", `Hindsight connection dropped while reading the response to ${method} ${path}: ${err && err.message ? err.message : String(err)}`);
+    }
+  } finally {
+    clearTimeout(timer);
   }
-  clearTimeout(timer);
 
-  const text = await res.text();
+  const contentType = res.headers.get("content-type") || "";
   let data = null;
+  let parsedJson = false;
   if (text) {
     try {
       data = JSON.parse(text);
+      parsedJson = true;
     } catch {
-      data = { raw: text };
+      data = null;
     }
   }
 
   if (!res.ok) {
-    const detail = data && (data.detail || data.message || data.error || data.raw) || res.statusText || `HTTP ${res.status}`;
-    const msg = typeof detail === "string" ? detail : JSON.stringify(detail);
-    const category =
-      res.status === 401 || res.status === 403 ? "auth"
-      : res.status === 404 ? "not_found"
-      : res.status === 400 || res.status === 422 ? "validation"
-      : res.status === 503 ? "unavailable"
+    let detail;
+    if (parsedJson && data && typeof data === "object") {
+      detail = data.detail ?? data.message ?? data.error ?? JSON.stringify(data);
+    } else if (text && looksLikeHtml(text, contentType)) {
+      const title = htmlTitle(text);
+      detail = `non-JSON HTML response${title ? ` ("${clip(title, 120)}")` : ""}`;
+    } else if (text) {
+      detail = clip(text);
+    }
+    const msg = clip(typeof detail === "string" ? detail : JSON.stringify(detail));
+    const status = res.status;
+    let category =
+      status === 401 || status === 403 ? "auth"
+      : status === 404 ? "not_found"
+      : status === 400 || status === 422 ? "validation"
+      : status === 409 ? "conflict"
+      : status === 502 || status === 503 || status === 504 ? "unavailable"
       : "upstream";
-    throw new ToolError(category, `Hindsight ${method} ${path} failed (${res.status}): ${msg}`, { status: res.status, data });
+    let hint = "";
+    if (category === "auth") {
+      hint = cfg.apiKey
+        ? " Hint: HINDSIGHT_API_KEY was sent but rejected — check it matches the server's API key (HINDSIGHT_API_TENANT_API_KEY)."
+        : " Hint: the server requires authentication but HINDSIGHT_API_KEY is not set — set it to the server's API key.";
+    } else if (status === 404) {
+      hint = " Hint: check the bank_id / resource id. A bank that was never written to does not exist yet — it is created by the first hindsight_retain or by hindsight_setup_bank.";
+    } else if (status === 502 || status === 503 || status === 504) {
+      hint = parsedJson
+        ? " Hint: Hindsight reported it is not ready (often the database is unreachable) — run hindsight_health."
+        : " Hint: a reverse proxy (nginx/Caddy/Cloudflare/Tailscale) could not reach Hindsight — check that the Hindsight container is running and the proxy upstream is correct.";
+    } else if (status >= 300 && status < 400) {
+      hint = ` Hint: redirect to ${res.headers.get("location") || "another URL"} — point HINDSIGHT_API_URL at the final URL (e.g. https instead of http).`;
+      category = "upstream";
+    } else if (!parsedJson && text && looksLikeHtml(text, contentType)) {
+      hint = " Hint: an HTML page came back instead of the Hindsight API — check HINDSIGHT_API_URL (wrong port, control-plane UI on 9999, or an auth proxy login page).";
+    }
+    throw new ToolError(category, `Hindsight ${method} ${path} failed (${status}): ${msg || res.statusText || "HTTP " + status}.${hint}`, {
+      status,
+      ...(parsedJson ? { data } : {}),
+    });
+  }
+
+  if (text && !parsedJson) {
+    const html = looksLikeHtml(text, contentType);
+    throw new ToolError(
+      "bad_response",
+      `Hindsight ${method} ${path} returned HTTP ${res.status} with a non-JSON ${html ? "HTML " : ""}body${html && htmlTitle(text) ? ` ("${clip(htmlTitle(text), 120)}")` : ""}: ${clip(text, 200)}. Hint: HINDSIGHT_API_URL probably points at a reverse proxy, login page, or the control-plane UI instead of the Hindsight API (default port 8888).`,
+      { status: res.status, content_type: contentType }
+    );
+  }
+  if (res.redirected && !parsedJson && !text) {
+    return null;
   }
   return data;
 }
@@ -123,18 +265,28 @@ async function hsFetch(cfg, method, path, { query, body, timeoutSecs } = {}) {
 // ---------- domain shapers ----------
 function shapeMemory(m) {
   if (!m || typeof m !== "object") return m;
-  return {
+  const out = {
     id: m.id ?? null,
     text: m.text ?? "",
+    // /memories/list rows name the fact type `fact_type`; recall results use `type`.
     type: m.type ?? m.fact_type ?? null,
     context: m.context ?? null,
-    entities: m.entities ?? [],
+    // /memories/list returns entities as a comma-separated string; recall returns an array.
+    entities: Array.isArray(m.entities)
+      ? m.entities
+      : typeof m.entities === "string" && m.entities.trim()
+        ? m.entities.split(",").map((e) => e.trim()).filter(Boolean)
+        : [],
     tags: m.tags ?? [],
     occurred_start: m.occurred_start ?? null,
     occurred_end: m.occurred_end ?? null,
     mentioned_at: m.mentioned_at ?? null,
     document_id: m.document_id ?? null,
   };
+  if (m.state && m.state !== "valid") out.state = m.state;
+  if (m.invalidation_reason) out.invalidation_reason = m.invalidation_reason;
+  if (m.proof_count != null && m.proof_count > 1) out.proof_count = m.proof_count;
+  return out;
 }
 
 function shapeOperation(op) {
@@ -149,6 +301,11 @@ function shapeOperation(op) {
     retry_count: op.retry_count ?? 0,
     created_at: op.created_at ?? null,
     updated_at: op.updated_at ?? null,
+    ...(op.started_at ? { started_at: op.started_at } : {}),
+    ...(op.completed_at ? { completed_at: op.completed_at } : {}),
+    ...(op.next_retry_at ? { next_retry_at: op.next_retry_at } : {}),
+    ...(op.mental_model_id ? { mental_model_id: op.mental_model_id } : {}),
+    ...(op.progress ? { progress: op.progress } : {}),
   };
 }
 
@@ -192,9 +349,12 @@ const TOOLS = [
         tags: { type: "array", items: { type: "string" }, description: "Optional tags for scoped recall and mental models." },
         metadata: { type: "object", additionalProperties: { type: "string" }, description: "Optional string key/value metadata." },
         observation_scopes: {
-          type: "string",
-          enum: ["per_tag", "combined", "all_combinations", "shared"],
-          description: "Optional observation scope strategy for tag consolidation.",
+          description:
+            "Optional observation scoping for consolidation: 'per_tag', 'combined', 'all_combinations', 'shared', or explicit tag lists like [[\"project:x\"]].",
+          oneOf: [
+            { type: "string", enum: ["per_tag", "combined", "all_combinations", "shared"] },
+            { type: "array", items: { type: "array", items: { type: "string" } } },
+          ],
         },
         strategy: { type: "string", description: "Optional named retain strategy configured on the bank." },
         update_mode: { type: "string", enum: ["replace", "append"], description: "When document_id already exists: 'replace' or 'append'." },
@@ -211,7 +371,7 @@ const TOOLS = [
   {
     name: "hindsight_recall",
     description:
-      "Search Hindsight memory using semantic similarity, entity graph spreading activation, and temporal filtering. Prefer this for fast factual lookups.",
+      "Search Hindsight memory using semantic similarity, entity graph spreading activation, and temporal ranking. Prefer this for fast factual lookups. temporal_window boosts memories dated inside the window; it does not exclude others.",
     annotations: READ_ANNOT,
     inputSchema: {
       type: "object",
@@ -237,13 +397,20 @@ const TOOLS = [
             start: { type: "string", description: "ISO-8601 inclusive start." },
             end: { type: "string", description: "ISO-8601 inclusive end." },
           },
-          description: "Optional temporal filter window.",
+          description: "Optional temporal ranking window (boosts, does not filter).",
+        },
+        query_timestamp: {
+          type: "string",
+          description: "Optional ISO-8601 anchor time for relative dates ('last week') and recency scoring.",
         },
         prefer_observations: {
           type: "boolean",
           description: "When true, let consolidated observations supersede raw facts they were built from to avoid duplicates.",
         },
-        include_entities: { type: "boolean", description: "If true, include resolved entity summaries in the response." },
+        include_entities: {
+          type: "boolean",
+          description: "Include resolved entity summaries (server default true). Set false for a leaner response.",
+        },
       },
       required: ["query"],
     },
@@ -298,7 +465,7 @@ const TOOLS = [
   {
     name: "hindsight_invalidate_memories",
     description:
-      "Invalidate wrong, duplicate, or obsolete world/experience memory IDs with an audit reason so they stop polluting recall and consolidation.",
+      "Soft-invalidate wrong, duplicate, or obsolete world/experience memory IDs (up to 1000 per call) with an audit reason so they stop polluting recall and consolidation. Reversible per memory on the server; observations cannot be invalidated.",
     annotations: DESTRUCTIVE_ANNOT,
     inputSchema: {
       type: "object",
@@ -379,7 +546,8 @@ const TOOLS = [
       type: "object",
       properties: {
         bank_id: BANK_PROP,
-        mental_model_id: { type: "string", description: "Mental model (or page) ID to refresh." },
+        mental_model_id: { type: "string", description: "Mental model ID, or a page's mental_model_id (from hindsight_create_page / page tree)." },
+        mode: { type: "string", enum: ["full"], description: "Optional: 'full' regenerates the content from scratch this once (clears drift from delta refreshes). Omit to use the model's configured trigger mode." },
       },
       required: ["mental_model_id"],
     },
@@ -387,7 +555,7 @@ const TOOLS = [
   {
     name: "hindsight_directives",
     description:
-      "Manage bank directives (persistent hard rules injected into Hindsight reflect prompts): list, create, or delete.",
+      "Manage bank directives (persistent hard rules injected into Hindsight reflect prompts): list (active only unless include_inactive=true), create, or delete.",
     annotations: WRITE_ANNOT,
     inputSchema: {
       type: "object",
@@ -400,6 +568,7 @@ const TOOLS = [
         priority: { type: "integer", description: "Optional priority (higher runs first)." },
         is_active: { type: "boolean", description: "Whether active (default true)." },
         tags: { type: "array", items: { type: "string" }, description: "Optional tags scoping the directive." },
+        include_inactive: { type: "boolean", description: "For action='list': also return inactive directives (default false)." },
       },
       required: ["action"],
     },
@@ -425,9 +594,16 @@ const TOOLS = [
   },
   {
     name: "hindsight_list_banks",
-    description: "List all memory banks on the self-hosted Hindsight instance.",
+    description: "List memory banks on the self-hosted Hindsight instance (paginated, most recently written first).",
     annotations: READ_ANNOT,
-    inputSchema: { type: "object", properties: {} },
+    inputSchema: {
+      type: "object",
+      properties: {
+        q: { type: "string", description: "Optional case-insensitive substring filter on bank ID or name." },
+        limit: { type: "integer", description: "Max banks (default 100, server max 1000)." },
+        offset: { type: "integer", description: "Pagination offset." },
+      },
+    },
   },
   {
     name: "hindsight_bank_stats",
@@ -442,7 +618,7 @@ const TOOLS = [
   {
     name: "hindsight_operations",
     description:
-      "Inspect and heal the self-hosted async worker queue: list operations (filter by status='failed'|'pending'|'running'|'completed'), get one operation, retry a failed operation, or cancel a stuck operation.",
+      "Inspect and heal the self-hosted async worker queue: list operations (filter by status: 'pending', 'processing', 'completed', 'failed', 'cancelled'), get one operation, retry a failed operation, or cancel a stuck operation.",
     annotations: WRITE_ANNOT,
     inputSchema: {
       type: "object",
@@ -461,7 +637,7 @@ const TOOLS = [
   {
     name: "hindsight_consolidate",
     description:
-      "Maintain observation synthesis on a self-hosted bank: action='trigger' runs consolidation on pending memories, or action='recover' resets stuck/failed consolidation jobs.",
+      "Maintain observation synthesis on a self-hosted bank: action='trigger' queues consolidation of pending memories, or action='recover' resets memories whose consolidation permanently failed so the next run retries them.",
     annotations: WRITE_ANNOT,
     inputSchema: {
       type: "object",
@@ -499,7 +675,7 @@ const TOOLS = [
   {
     name: "hindsight_bank_config",
     description:
-      "Inspect or tune per-bank Hindsight configuration overrides (e.g. retain_extraction_mode, retain_custom_instructions, observations_mission, mcp_server_instructions). Requires HINDSIGHT_API_ENABLE_BANK_CONFIG_API=true on the server.",
+      "Inspect or tune per-bank Hindsight configuration (resolved config + bank overrides), e.g. reflect_mission, retain_mission, observations_mission, disposition_*, retain_extraction_mode, retain_custom_instructions. GET always works; PATCH requires HINDSIGHT_API_ENABLE_BANK_CONFIG_API=true on the server.",
     annotations: WRITE_ANNOT,
     inputSchema: {
       type: "object",
@@ -512,6 +688,25 @@ const TOOLS = [
         },
       },
       required: ["action"],
+    },
+  },
+  {
+    name: "hindsight_setup_bank",
+    description:
+      "Bootstrap or update a memory bank: creates the bank if missing (idempotent) and optionally sets its display name, reflect_mission, retain_mission, observations_mission, and disposition (skepticism/literalism/empathy, 1-5). Then reports the bank's stats.",
+    annotations: WRITE_ANNOT,
+    inputSchema: {
+      type: "object",
+      properties: {
+        bank_id: BANK_PROP,
+        name: { type: "string", description: "Optional display label for the bank." },
+        reflect_mission: { type: "string", description: "Optional mission steering hindsight_reflect (who the agent is, what to prioritise)." },
+        retain_mission: { type: "string", description: "Optional mission steering what retain extracts." },
+        observations_mission: { type: "string", description: "Optional mission steering consolidation into observations." },
+        disposition_skepticism: { type: "integer", minimum: 1, maximum: 5 },
+        disposition_literalism: { type: "integer", minimum: 1, maximum: 5 },
+        disposition_empathy: { type: "integer", minimum: 1, maximum: 5 },
+      },
     },
   },
   {
@@ -606,13 +801,15 @@ async function runTool(name, rawArgs) {
       if (Array.isArray(args.tags) && args.tags.length > 0) body.tags = args.tags;
       if (args.tags_match) body.tags_match = args.tags_match;
       if (args.temporal_window) body.temporal_window = args.temporal_window;
+      if (args.query_timestamp) body.query_timestamp = args.query_timestamp;
       if (typeof args.prefer_observations === "boolean") body.prefer_observations = args.prefer_observations;
-      if (args.include_entities) body.include = { entities: { max_tokens: 500 } };
+      if (args.include_entities === true) body.include = { entities: { max_tokens: 500 } };
+      else if (args.include_entities === false) body.include = { entities: null };
 
       const data = await hsFetch(cfg, "POST", `/v1/default/banks/${encodeSegment(bank)}/memories/recall`, { body });
       const results = Array.isArray(data?.results) ? data.results.map(shapeMemory) : [];
       const out = { bank_id: bank, count: results.length, results };
-      if (args.include_entities && data?.entities) out.entities = data.entities;
+      if (args.include_entities !== false && data?.entities && Object.keys(data.entities).length) out.entities = data.entities;
       return out;
     }
 
@@ -667,7 +864,11 @@ async function runTool(name, rawArgs) {
         },
       });
       const items = Array.isArray(data?.items) ? data.items.map(shapeMemory) : [];
-      return { bank_id: bank, total: data?.total ?? items.length, count: items.length, items };
+      const offset = args.offset ?? 0;
+      const total = data?.total ?? items.length;
+      const out = { bank_id: bank, total, count: items.length, offset, items };
+      if (items.length > 0 && offset + items.length < total) out.next_offset = offset + items.length;
+      return out;
     }
 
     case "hindsight_invalidate_memories": {
@@ -677,8 +878,14 @@ async function runTool(name, rawArgs) {
       }
       const body = { memory_ids: args.memory_ids };
       if (args.reason) body.reason = args.reason;
+      if (args.memory_ids.length > 1000) {
+        throw new ToolError("invalid_args", "'memory_ids' accepts at most 1000 IDs per call");
+      }
       const data = await hsFetch(cfg, "POST", `/v1/default/banks/${encodeSegment(bank)}/memories/invalidate`, { body });
-      return { bank_id: bank, ...data };
+      const results = Array.isArray(data?.results) ? data.results : [];
+      const summary = {};
+      for (const r of results) summary[r?.status ?? "unknown"] = (summary[r?.status ?? "unknown"] || 0) + 1;
+      return { bank_id: bank, summary, results, ...(data && !Array.isArray(data?.results) ? data : {}) };
     }
 
     case "hindsight_list_pages": {
@@ -721,10 +928,14 @@ async function runTool(name, rawArgs) {
     case "hindsight_refresh_mental_model": {
       const bank = resolveBank(args, cfg);
       if (!args.mental_model_id) throw new ToolError("invalid_args", "'mental_model_id' is required");
+      if (args.mode && args.mode !== "full") {
+        throw new ToolError("invalid_args", "'mode' must be 'full' (or omitted to use the configured mode)");
+      }
       const data = await hsFetch(
         cfg,
         "POST",
-        `/v1/default/banks/${encodeSegment(bank)}/mental-models/${encodeSegment(args.mental_model_id)}/refresh`
+        `/v1/default/banks/${encodeSegment(bank)}/mental-models/${encodeSegment(args.mental_model_id)}/refresh`,
+        args.mode ? { body: { mode: args.mode } } : {}
       );
       return { bank_id: bank, mental_model_id: args.mental_model_id, ...data };
     }
@@ -733,9 +944,12 @@ async function runTool(name, rawArgs) {
       const bank = resolveBank(args, cfg);
       const action = args.action;
       if (action === "list") {
-        const data = await hsFetch(cfg, "GET", `/v1/default/banks/${encodeSegment(bank)}/directives`);
+        const data = await hsFetch(cfg, "GET", `/v1/default/banks/${encodeSegment(bank)}/directives`, {
+          query: { active_only: args.include_inactive ? "false" : undefined, limit: 1000 },
+        });
+        const out = { bank_id: bank };
         const items = Array.isArray(data?.items) ? data.items.map(shapeDirective) : Array.isArray(data) ? data.map(shapeDirective) : [];
-        return { bank_id: bank, count: items.length, directives: items };
+        return { ...out, total: data?.total ?? items.length, count: items.length, directives: items };
       }
       if (action === "create") {
         if (!args.name || !args.content) throw new ToolError("invalid_args", "'name' and 'content' are required for action='create'");
@@ -763,7 +977,12 @@ async function runTool(name, rawArgs) {
         try {
           return { ok: true, data: await fn() };
         } catch (e) {
-          return { ok: false, error: e && e.message ? e.message : String(e) };
+          return {
+            ok: false,
+            error: e && e.message ? e.message : String(e),
+            category: e instanceof ToolError ? e.category : "internal",
+            status: e instanceof ToolError ? e.details?.status : undefined,
+          };
         }
       };
 
@@ -788,6 +1007,18 @@ async function runTool(name, rawArgs) {
         if ((stats.data.pending_consolidation ?? 0) > 100) warnings.push(`${stats.data.pending_consolidation} memories awaiting consolidation — consider hindsight_consolidate(action='trigger')`);
         if ((stats.data.paused_mental_models ?? 0) > 0) warnings.push(`${stats.data.paused_mental_models} paused mental models`);
       }
+      let bankExists;
+      if (stats) {
+        if (stats.ok) bankExists = true;
+        else if (stats.status === 404) {
+          bankExists = false;
+          warnings.push("Bank '" + bank + "' does not exist yet — it is created by the first hindsight_retain, or explicitly with hindsight_setup_bank. Check HINDSIGHT_BANK_ID for typos.");
+        } else {
+          warnings.push("Bank stats unavailable: " + stats.error);
+        }
+      }
+      if (stats && !stats.ok && stats.category === "auth") warnings.push("Authentication failed while reading bank stats — check HINDSIGHT_API_KEY.");
+      if (llmHealth && !llmHealth.ok) warnings.push("LLM health probe failed: " + llmHealth.error);
       if (llmHealth && llmHealth.ok && Array.isArray(llmHealth.data?.operations)) {
         for (const op of llmHealth.data.operations) {
           if (!op.ok) warnings.push(`LLM check failed for ${op.operation}: ${op.status}`);
@@ -799,6 +1030,7 @@ async function runTool(name, rawArgs) {
         api_url: cfg.apiUrl,
         auth_configured: Boolean(cfg.apiKey),
         bank_id: bank,
+        ...(bankExists !== undefined ? { bank_exists: bankExists } : {}),
         live: live.ok ? live.data : { ok: false, error: live.error },
         ready: ready.ok ? ready.data : { ok: false, error: ready.error },
         api_version: version.ok ? (version.data?.api_version ?? null) : null,
@@ -810,9 +1042,48 @@ async function runTool(name, rawArgs) {
     }
 
     case "hindsight_list_banks": {
-      const data = await hsFetch(cfg, "GET", "/v1/default/banks");
+      const offset = args.offset ?? 0;
+      const data = await hsFetch(cfg, "GET", "/v1/default/banks", {
+        query: { q: args.q, limit: args.limit ?? 100, offset },
+      });
       const banks = Array.isArray(data?.banks) ? data.banks : Array.isArray(data) ? data : [];
-      return { count: banks.length, banks };
+      const total = data?.total ?? banks.length;
+      const out = { count: banks.length, total, offset, banks };
+      if (banks.length > 0 && offset + banks.length < total) out.next_offset = offset + banks.length;
+      return out;
+    }
+
+    case "hindsight_setup_bank": {
+      const bank = resolveBank(args, cfg);
+      const body = {};
+      for (const k of ["name", "reflect_mission", "retain_mission", "observations_mission"]) {
+        if (args[k] !== undefined) {
+          if (typeof args[k] !== "string") throw new ToolError("invalid_args", "'" + k + "' must be a string");
+          body[k] = args[k];
+        }
+      }
+      for (const k of ["disposition_skepticism", "disposition_literalism", "disposition_empathy"]) {
+        if (args[k] !== undefined) {
+          const v = args[k];
+          if (!Number.isInteger(v) || v < 1 || v > 5) throw new ToolError("invalid_args", "'" + k + "' must be an integer from 1 to 5");
+          body[k] = v;
+        }
+      }
+      const profile = await hsFetch(cfg, "PUT", "/v1/default/banks/" + encodeSegment(bank), { body });
+      let stats = null;
+      try {
+        stats = await hsFetch(cfg, "GET", "/v1/default/banks/" + encodeSegment(bank) + "/stats");
+      } catch (e) {
+        stats = { error: e && e.message ? e.message : String(e) };
+      }
+      return {
+        bank_id: profile?.bank_id ?? bank,
+        name: profile?.name ?? null,
+        mission: profile?.mission ?? profile?.background ?? null,
+        disposition: profile?.disposition ?? null,
+        applied: body,
+        stats,
+      };
     }
 
     case "hindsight_bank_stats": {
@@ -923,6 +1194,85 @@ async function runTool(name, rawArgs) {
   }
 }
 
+// ---------- context-window protection ----------
+// Structurally shrinks a tool result so its pretty-printed JSON fits maxChars, keeping the
+// output valid JSON and describing exactly what was cut.
+function capResponse(value, maxChars) {
+  let text = JSON.stringify(value, null, 2) ?? "null";
+  if (text.length <= maxChars) return text;
+  const originalChars = text.length;
+  const clone = JSON.parse(text);
+
+  const collect = (node, path, arrays, strings) => {
+    if (Array.isArray(node)) {
+      arrays.push({ node, path });
+      node.forEach((v, i) => collect(v, `${path}[${i}]`, arrays, strings));
+    } else if (node && typeof node === "object") {
+      for (const [k, v] of Object.entries(node)) collect(v, path ? `${path}.${k}` : k, arrays, strings);
+    } else if (typeof node === "string") {
+      strings.push({ path });
+    }
+  };
+
+  const notes = [];
+  // 1. Trim long arrays from the end (largest first), down to a floor of 1 item.
+  for (let round = 0; round < 200; round++) {
+    text = JSON.stringify(clone, null, 2);
+    if (text.length <= maxChars) break;
+    const arrays = [];
+    collect(clone, "", arrays, []);
+    const candidates = arrays.filter((a) => a.node.length > 1).sort((a, b) => b.node.length - a.node.length);
+    if (!candidates.length) break;
+    const target = candidates[0];
+    const size = JSON.stringify(target.node, null, 2).length;
+    const keep = Math.max(1, Math.floor(target.node.length * Math.max(0.1, (maxChars * 0.8) / Math.max(size, 1))));
+    const newLen = Math.min(target.node.length - 1, keep);
+    const dropped = target.node.length - newLen;
+    target.node.length = newLen;
+    const existing = notes.find((n) => n.path === (target.path || "$") && n.kind === "array");
+    if (existing) existing.omitted += dropped;
+    else notes.push({ kind: "array", path: target.path || "$", omitted: dropped });
+  }
+
+  // 2. Trim long strings (largest first).
+  for (let limit = 4000; ; limit = Math.floor(limit / 2)) {
+    text = JSON.stringify(clone, null, 2);
+    if (text.length <= maxChars || limit < 200) break;
+    const walk = (node, path) => {
+      if (Array.isArray(node)) node.forEach((v, i) => { node[i] = walk(v, `${path}[${i}]`) ?? v; });
+      else if (node && typeof node === "object") {
+        for (const [k, v] of Object.entries(node)) {
+          if (typeof v === "string" && v.length > limit) {
+            node[k] = v.slice(0, limit) + `… [truncated ${v.length - limit} of ${v.length} chars]`;
+            notes.push({ kind: "string", path: path ? `${path}.${k}` : k });
+          } else walk(v, path ? `${path}.${k}` : k);
+        }
+      }
+      return undefined;
+    };
+    if (typeof clone === "string" && clone.length > limit) break;
+    walk(clone, "");
+  }
+
+  text = JSON.stringify(clone, null, 2);
+  const summary = {
+    truncated: true,
+    original_chars: originalChars,
+    max_chars: maxChars,
+    omitted_array_items: notes.filter((n) => n.kind === "array").map((n) => ({ path: n.path, omitted: n.omitted })),
+    truncated_strings: [...new Set(notes.filter((n) => n.kind === "string").map((n) => n.path))].slice(0, 20),
+    hint: "Response exceeded the context budget. Use smaller limit/offset pages, narrower filters (q, tags, status), or raise HINDSIGHT_MAX_RESPONSE_CHARS.",
+  };
+  if (text.length > maxChars) {
+    // Last resort: return a JSON string preview.
+    return JSON.stringify({ ...summary, preview: text.slice(0, Math.max(500, maxChars - 1500)) }, null, 2);
+  }
+  if (clone && typeof clone === "object" && !Array.isArray(clone)) {
+    return JSON.stringify({ ...clone, _truncation: summary }, null, 2);
+  }
+  return JSON.stringify({ result: clone, _truncation: summary }, null, 2);
+}
+
 // ---------- MCP stdio JSON-RPC loop ----------
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n");
@@ -935,13 +1285,22 @@ function rpcError(id, code, message) {
 }
 
 async function handle(msg) {
-  if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+  if (Array.isArray(msg)) return rpcError(null, -32600, "Invalid Request: JSON-RPC batching is not supported by MCP");
+  if (!msg || typeof msg !== "object") return rpcError(null, -32600, "Invalid Request");
   const { id, method, params } = msg;
   const isNotification = id === undefined || id === null;
+  if (msg.jsonrpc !== "2.0" || typeof method !== "string") {
+    if (!isNotification) rpcError(id, -32600, "Invalid Request: expected jsonrpc '2.0' and a string method");
+    return;
+  }
 
   switch (method) {
     case "initialize": {
-      const protocolVersion = (params && params.protocolVersion) || "2024-11-05";
+      if (isNotification) return;
+      const requested = params && typeof params.protocolVersion === "string" ? params.protocolVersion : null;
+      const protocolVersion = requested && SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
+        ? requested
+        : SUPPORTED_PROTOCOL_VERSIONS[0];
       return result(id, {
         protocolVersion,
         capabilities: { tools: {} },
@@ -952,16 +1311,31 @@ async function handle(msg) {
     case "notifications/cancelled":
       return;
     case "ping":
+      if (isNotification) return;
       return result(id, {});
     case "tools/list":
       return result(id, { tools: TOOLS });
     case "tools/call": {
+      if (isNotification) return;
       const toolName = params && params.name;
       const toolArgs = params && params.arguments;
+      if (typeof toolName !== "string" || !toolName) {
+        return rpcError(id, -32602, "Invalid params: tools/call requires a string 'name'");
+      }
+      if (!TOOLS.some((t) => t.name === toolName)) {
+        return rpcError(id, -32602, "Unknown tool: " + toolName);
+      }
+      if (toolArgs !== undefined && (toolArgs === null || typeof toolArgs !== "object" || Array.isArray(toolArgs))) {
+        return rpcError(id, -32602, "Invalid params: 'arguments' must be an object");
+      }
+      let maxChars = DEFAULT_MAX_RESPONSE_CHARS;
+      try {
+        maxChars = getConfig().maxResponseChars;
+      } catch {}
       try {
         const out = await runTool(toolName, toolArgs);
         return result(id, {
-          content: [{ type: "text", text: JSON.stringify(out, null, 2) }],
+          content: [{ type: "text", text: capResponse(out, maxChars) }],
           isError: false,
         });
       } catch (e) {
@@ -971,7 +1345,7 @@ async function handle(msg) {
           ...(e instanceof ToolError && e.details ? { details: e.details } : {}),
         };
         return result(id, {
-          content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+          content: [{ type: "text", text: capResponse(payload, maxChars) }],
           isError: true,
         });
       }
@@ -997,9 +1371,16 @@ process.stdin.on("data", (chunk) => {
       rpcError(null, -32700, "Parse error");
       continue;
     }
-    Promise.resolve(handle(msg)).catch((e) => {
-      if (msg && msg.id != null) rpcError(msg.id, -32603, String((e && e.message) || e));
-    });
+    inFlight++;
+    Promise.resolve(handle(msg))
+      .catch((e) => {
+        if (msg && msg.id != null) rpcError(msg.id, -32603, String((e && e.message) || e));
+      })
+      .finally(() => { inFlight--; });
   }
 });
-process.stdin.on("end", () => process.exit(0));
+let inFlight = 0;
+process.stdin.on("end", () => {
+  const wait = () => (inFlight > 0 ? setTimeout(wait, 20) : process.exit(0));
+  wait();
+});

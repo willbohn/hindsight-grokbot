@@ -24,7 +24,7 @@ A zero-dependency Cursor / Agent Plugin (`plugin.json` + `mcp.json` + stdio MCP 
 - `BankHealth = { ok, api_url, auth_configured, bank_id, live, ready, api_version, features, stats, llm_health, warnings }`
 - `Operation = { id, task_type, status, items_count, document_id, error_message, retry_count, created_at, updated_at }`
 
-## Tools (19)
+## Tools (20)
 
 ### Core Memory
 | Tool | Hindsight Endpoint | Purpose |
@@ -49,7 +49,8 @@ A zero-dependency Cursor / Agent Plugin (`plugin.json` + `mcp.json` + stdio MCP 
 | Tool | Hindsight Endpoint | Purpose |
 |---|---|---|
 | `hindsight_health` | `GET /health/live`, `/health/ready`, `/v1/version`, `/stats`, opt-in `POST /health/llm` | Composite health report with actionable warnings |
-| `hindsight_list_banks` | `GET /v1/default/banks` | List all banks on the instance |
+| `hindsight_list_banks` | `GET /v1/default/banks` | List banks on the instance (paginated: `q`, `limit`, `offset`, `next_offset`) |
+| `hindsight_setup_bank` | `PUT /v1/default/banks/{bank_id}` | Bootstrap or update a bank: create if missing, set `name`, `reflect_mission`, `retain_mission`, `observations_mission`, disposition (1-5); reports stats |
 | `hindsight_bank_stats` | `GET /v1/default/banks/{bank_id}/stats` | Graph counts, pending/failed ops, consolidation lag, paused mental models |
 | `hindsight_operations` | `GET/POST/DELETE /v1/default/banks/{bank_id}/operations...` | List, inspect, `retry`, or `cancel` async worker operations |
 | `hindsight_consolidate` | `POST /v1/default/banks/{bank_id}/consolidate`, `/consolidation/recover` | Trigger observation synthesis or recover stuck consolidation |
@@ -61,10 +62,11 @@ A zero-dependency Cursor / Agent Plugin (`plugin.json` + `mcp.json` + stdio MCP 
 
 | Environment Variable | Default | Notes |
 |---|---|---|
-| `HINDSIGHT_API_URL` | `http://localhost:8888` | Base URL of your self-hosted Hindsight API |
+| `HINDSIGHT_API_URL` | `http://localhost:8888` | Base URL of your self-hosted Hindsight API. Trailing slashes, bare `host:port`, and a copied `/mcp` or `/mcp/{bank}` suffix are normalized automatically |
 | `HINDSIGHT_BANK_ID` | `default` | Default memory bank ID (can be overridden per tool call) |
 | `HINDSIGHT_API_KEY` | *(unset)* | Optional Bearer token; omitted when running no-auth self-hosted |
 | `HINDSIGHT_TIMEOUT_SECS` | `30` | Request timeout in seconds (`HINDSIGHT_TIMEOUT` also accepted; `reflect` uses at least 60s) |
+| `HINDSIGHT_MAX_RESPONSE_CHARS` | `60000` | Context-window budget per tool result (min 2000). Larger results are shrunk structurally (arrays trimmed, long strings shortened) and annotated with `_truncation` metadata; output stays valid JSON |
 | `HINDSIGHT_RETAIN_TAGS` | *(unset)* | Optional comma-separated default tags applied to `hindsight_retain` |
 | `HINDSIGHT_RETAIN_CONTEXT` | *(unset)* | Optional default `context` label applied to `hindsight_retain` |
 
@@ -73,9 +75,9 @@ Unexpanded `${VAR}` placeholders passed by an MCP client via `mcp.json` are auto
 ## Self-Hosted Server Flags Worth Enabling
 
 If you run your own Hindsight instance and want all TLC tools active, check these server env vars:
-- `HINDSIGHT_API_ENABLE_BANK_CONFIG_API=true` — enables `hindsight_bank_config` (`GET/PATCH /config`).
+- `HINDSIGHT_API_ENABLE_BANK_CONFIG_API=true` — enables changing config via `hindsight_bank_config(action="update")` (`PATCH /config`). Reading config (`GET /config`) always works.
 - `HINDSIGHT_API_ENABLE_BANK_LLM_HEALTH=true` (default on) — enables `hindsight_health(check_llm=true)`.
-- `HINDSIGHT_API_ENABLE_LLM_TRACE=true` (if gated on your version) — populates `hindsight_llm_requests`.
+- `HINDSIGHT_API_LLM_TRACE_ENABLED=true` — records LLM calls so `hindsight_llm_requests` has data.
 
 ## Local Install & Verification
 
@@ -86,7 +88,52 @@ npm test
 
 # Install locally for Cursor IDE (real directory, not a symlink)
 mkdir -p ~/.cursor/plugins/local/hindsight-memory
-cp -R plugin.json mcp.json package.json server skills ~/.cursor/plugins/local/hindsight-memory/
+cp -R plugin.json mcp.json package.json LICENSE server skills ~/.cursor/plugins/local/hindsight-memory/
+
+# Smoke-test the installed copy
+HINDSIGHT_SERVER_PATH=~/.cursor/plugins/local/hindsight-memory/server/index.mjs node test/smoke.mjs
 ```
+
+## Self-Hosted Setup Notes
+
+- **Docker:** the API listens on `8888` (control-plane UI on `9999`). Publish `8888` and point `HINDSIGHT_API_URL` at the API port, not the UI.
+- **Where the MCP server runs matters:** a stdio server runs on the machine hosting the agent. `localhost:8888` only works if Hindsight runs on that same machine. From another machine, use a LAN address, a Tailscale name (`http://hindsight.<tailnet>.ts.net:8888` or Tailscale HTTPS), or a reverse-proxy URL.
+- **Tailscale / reverse proxy:** keep the API private (tailnet-only or behind an authenticating proxy) and enable Hindsight's API key (`HINDSIGHT_API_TENANT_API_KEY`) if it is reachable beyond localhost; set the same value as `HINDSIGHT_API_KEY`. Proxies must allow request bodies large enough for batch retains and timeouts of at least 60–120s for synchronous `retain`/`reflect`.
+- **Fresh instance:** banks are created lazily by the first `hindsight_retain`, or explicitly with `hindsight_setup_bank` (optionally setting the mission/disposition). `hindsight_health` reports `bank_exists: false` with a hint when the configured bank has never been created.
+- **Hermes compatibility:** the same `HINDSIGHT_*` variables Hermes uses are read here, so an existing Hermes self-hosted configuration can be reused as-is.
+
+## Errors You Might See
+
+| Error category | Meaning | What to do |
+|---|---|---|
+| `network` | Could not connect (e.g. `ECONNREFUSED`, `ENOTFOUND`) | Start Hindsight / check port, DNS, Tailscale |
+| `timeout` | No complete response within the timeout (includes stalled bodies) | Retry, use `async: true` for retain, or raise `HINDSIGHT_TIMEOUT_SECS` |
+| `unavailable` | HTTP 502/503/504 | Proxy can't reach Hindsight, or DB not ready — run `hindsight_health` |
+| `bad_response` | HTTP 200 but not JSON (login page, UI) | Fix `HINDSIGHT_API_URL` |
+| `auth` | 401/403 | Set or correct `HINDSIGHT_API_KEY` |
+| `not_found` | 404 | Check bank/resource id; create the bank with a retain or `hindsight_setup_bank` |
+| `config` | Invalid `HINDSIGHT_API_URL` | Use an `http://` or `https://` URL |
+
+## Routine Recipes (Grok Bot scheduled TLC)
+
+Create these as Grok Bot routines (scheduled tasks) that use this plugin. They are read-mostly; anything destructive still needs your confirmation.
+
+**Daily — health & failed-operation check**
+1. `hindsight_health` (`include_stats: true`, `check_llm: false`).
+2. If `bank_exists` is `false` or any probe failed, report it.
+3. If `stats.failed_operations > 0`: `hindsight_operations` (`action: "list"`, `status: "failed"`), group by `error_message`, and retry only transient errors (timeouts, 429, provider 5xx) with `action: "retry"`.
+4. If `stats.failed_consolidation > 0`: report and suggest `hindsight_consolidate` (`action: "recover"`).
+5. Report only when something needs attention (or send a one-line "healthy" summary if you prefer).
+
+**Weekly — consolidation & stale-page refresh**
+1. `hindsight_bank_stats`: if `pending_consolidation > 0`, `hindsight_consolidate` (`action: "trigger"`).
+2. `hindsight_list_pages`: for pages marked stale (`is_stale: true`), call `hindsight_refresh_mental_model` with that page's `mental_model_id` (use `mode: "full"` only if a page looks drifted).
+3. `hindsight_llm_requests` (`status: "error"`, `limit: 20`) to spot provider failures or latency spikes.
+4. Summarize counts before/after.
+
+**Monthly — deep check & backup reminder**
+1. `hindsight_health` with `check_llm: true` (makes minimal real provider calls).
+2. `hindsight_list_banks` to review banks and spot unexpected ones.
+3. Remind the owner to verify backups (`hindsight-admin backup` or Postgres/volume snapshots).
 
 > **Grok Bot note:** Grok Bot loads plugins from the Cursor dashboard / marketplace rather than `~/.cursor/plugins/local`. Local installation proves the plugin in Cursor IDE; to use it inside Grok Bot, connect it via your dashboard/marketplace plugin flow (or point Grok Bot's MCP settings at `node /path/to/hindsight-grokbot/server/index.mjs`).
