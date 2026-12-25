@@ -8,7 +8,7 @@ import { exec } from "node:child_process";
 // Endpoints and schemas verified against hindsightai/hindsight hindsight-api-slim/hindsight_api/api/http.py.
 
 const SERVER_NAME = "hindsight-memory";
-const SERVER_VERSION = "0.3.1";
+const SERVER_VERSION = "0.3.2";
 const DEFAULT_API_URL = "http://localhost:8888";
 const DEFAULT_BANK_ID = "default";
 const DEFAULT_TIMEOUT_SECS = 30;
