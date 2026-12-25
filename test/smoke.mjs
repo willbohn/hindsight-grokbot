@@ -88,7 +88,7 @@ async function run() {
 
   const init = await client.send("initialize", { protocolVersion: "2025-06-18", clientInfo: { name: "smoke", version: "1" }, capabilities: {} });
   assert.equal(init.result.serverInfo.name, "hindsight-memory");
-  assert.equal(init.result.serverInfo.version, "0.2.0");
+  assert.equal(init.result.serverInfo.version, "0.3.0");
   assert.equal(init.result.protocolVersion, "2025-06-18", "supported client protocol version is echoed");
   client.raw(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
 
@@ -96,7 +96,7 @@ async function run() {
   assert.deepEqual(ping.result, {});
 
   const list = await client.send("tools/list");
-  assert.equal(list.result.tools.length, 20, "Expected 20 tools, got " + list.result.tools.length);
+  assert.equal(list.result.tools.length, 22, "Expected 22 tools, got " + list.result.tools.length);
   for (const t of list.result.tools) {
     assert.ok(t.name && t.description && t.inputSchema?.type === "object", "tool " + t.name + " has name/description/schema");
   }
