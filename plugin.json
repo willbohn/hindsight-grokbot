@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "hindsight-memory",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Community zero-dependency Hindsight memory plugin by Will Bohn for Grok Bot and Cursor: self-hosted and Cloud, Coding Agents 0.10 Sessions API, reflect sources, entities, recall tag groups, git origin placeholders, redirect-safe auth, page search floor, and optional project scoping.",
   "author": {
     "name": "Will Bohn"
