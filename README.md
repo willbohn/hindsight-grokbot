@@ -17,7 +17,7 @@
 <p align="center">
   <a href="https://github.com/willbohn/hindsight-grokbot/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/willbohn/hindsight-grokbot/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue?style=for-the-badge" /></a>
-  <img alt="Version 0.3.2" src="https://img.shields.io/badge/version-0.3.2-0f766e?style=for-the-badge" />
+  <img alt="Version 0.3.3" src="https://img.shields.io/badge/version-0.3.3-0f766e?style=for-the-badge" />
   <img alt="Node.js 20+" src="https://img.shields.io/badge/Node.js-20%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white" />
   <img alt="Community plugin" src="https://img.shields.io/badge/community-plugin-334155?style=for-the-badge" />
 </p>
@@ -193,8 +193,8 @@ Config precedence: config file, then `HINDSIGHT_CONFIG_JSON`, then individual `H
 
 ## Brand and attribution
 
-The logo and social card use the Hindsight eye mark and horizontal lockup from [hindsightai/hindsight](https://github.com/hindsightai/hindsight). That artwork is distributed under the MIT License, Copyright (c) 2025 Vectorize AI, Inc. The notice is reproduced in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+As of v0.3.3, the logo and social card (`assets/logo.svg`, `assets/logo.png`, `assets/social-card.svg`, and `assets/social-card.png`) are original community artwork created for `willbohn/hindsight-grokbot`. They are licensed under the MIT License, Copyright (c) 2026 Will Bohn. No upstream Vectorize or Hindsight logo assets are bundled. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-"Hindsight" and the Hindsight mark belong to Vectorize AI, Inc. / Hindsight AI. They are used here only to identify compatibility with Hindsight. This repository is an independent, unofficial community plugin by Will Bohn. It is not affiliated with, sponsored by, or endorsed by Vectorize AI, Inc. or Hindsight AI.
+"Hindsight" belongs to Vectorize AI, Inc. / Hindsight AI. It is used here only in text to identify compatibility with Hindsight. This repository is an independent, unofficial community plugin by Will Bohn. It is not affiliated with, sponsored by, or endorsed by Vectorize AI, Inc. or Hindsight AI.
 
 See also [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
