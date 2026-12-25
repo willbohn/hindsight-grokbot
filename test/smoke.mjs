@@ -88,7 +88,7 @@ async function run() {
 
   const init = await client.send("initialize", { protocolVersion: "2025-06-18", clientInfo: { name: "smoke", version: "1" }, capabilities: {} });
   assert.equal(init.result.serverInfo.name, "hindsight-memory");
-  assert.equal(init.result.serverInfo.version, "0.3.1");
+  assert.equal(init.result.serverInfo.version, "0.3.2");
   assert.equal(init.result.protocolVersion, "2025-06-18", "supported client protocol version is echoed");
   client.raw(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
 

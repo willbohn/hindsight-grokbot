@@ -1,6 +1,6 @@
 {
   "name": "hindsight-memory",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Community zero-dependency Hindsight memory plugin by Will Bohn for Grok Bot and Cursor. Supports self-hosted Hindsight and Hindsight Cloud, plus Coding Agents 0.10 features.",
   "author": {
     "name": "Will Bohn"
