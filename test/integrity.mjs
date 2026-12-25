@@ -108,3 +108,13 @@ assert.ok(read("README.md").includes("https://github.com/hindsightai/hindsight")
 assert.ok(read("README.md").includes("not an official Hindsight"));
 
 console.log("PASS integrity: skills name only registered tools, banks agree, manifests valid");
+
+for (const manifestPath of ["plugin.json", ".cursor-plugin/plugin.json"]) {
+  const m = JSON.parse(read(manifestPath));
+  if (m.logo !== undefined) {
+    assert.equal(typeof m.logo, "string", manifestPath + " logo must be a string");
+    assert.ok(!path.isAbsolute(m.logo) && !m.logo.includes(".."), manifestPath + " logo must be a relative path");
+    assert.ok(fs.existsSync(path.join(ROOT, m.logo)), manifestPath + " logo path does not exist: " + m.logo);
+  }
+}
+assert.equal(JSON.parse(read(".cursor-plugin/plugin.json")).logo, "assets/logo.png");

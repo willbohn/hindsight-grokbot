@@ -8,7 +8,7 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "check": "node --check server/index.mjs && node --check test/mock-hindsight.mjs && node --check test/smoke.mjs && node --check test/features.mjs && node --check test/integrity.mjs",
-    "test": "node test/smoke.mjs && node test/features.mjs && node test/integrity.mjs"
+    "check": "node --check server/index.mjs && node --check test/mock-hindsight.mjs && node --check test/smoke.mjs && node --check test/features.mjs && node --check test/integrity.mjs && node --check test/handshake.mjs && node --check test/assets.mjs",
+    "test": "node test/smoke.mjs && node test/features.mjs && node test/integrity.mjs && node test/handshake.mjs && node test/assets.mjs"
   }
 }

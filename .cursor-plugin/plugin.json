@@ -15,5 +15,7 @@
     "self-hosted"
   ],
   "skills": "./skills/",
-  "mcpServers": "./mcp.json"
+  "mcpServers": "./mcp.json",
+  "logo": "assets/logo.png",
+  "displayName": "Hindsight Memory"
 }

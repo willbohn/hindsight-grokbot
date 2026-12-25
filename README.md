@@ -1,4 +1,38 @@
-# hindsight-grokbot
+<p align="center">
+  <img src="assets/social-card.png" alt="hindsight-memory: community Hindsight memory plugin for Grok Bot and Cursor, with Coding Agents 0.10 features" width="100%" />
+</p>
+
+<h1 align="center">hindsight-grokbot</h1>
+
+<p align="center">
+  <img src="assets/logo.png" alt="hindsight-memory logo" width="96" height="96" />
+</p>
+
+<h3 align="center">Zero-dependency Hindsight memory for Grok Bot and Cursor.</h3>
+
+<p align="center">
+  Self-hosted and Cloud · stdio MCP · Coding Agents 0.10 Sessions API, reflect sources, entities, and redirect-safe auth.
+</p>
+
+<p align="center">
+  <a href="https://github.com/willbohn/hindsight-grokbot/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/willbohn/hindsight-grokbot/actions/workflows/ci.yml/badge.svg" /></a>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue?style=for-the-badge" /></a>
+  <img alt="Version 0.3.0" src="https://img.shields.io/badge/version-0.3.0-0f766e?style=for-the-badge" />
+  <img alt="Node.js 20+" src="https://img.shields.io/badge/Node.js-20%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white" />
+  <img alt="Community plugin" src="https://img.shields.io/badge/community-plugin-334155?style=for-the-badge" />
+</p>
+
+<p align="center">
+  <a href="#how-this-compares-to-hermes-agent--hindsights-built-in-mcp">Compare</a> ·
+  <a href="#tools-22">Tools</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#local-install--verification">Install</a> ·
+  <a href="#coding-agents-010">Coding Agents 0.10</a>
+</p>
+
+> Community plugin by Will Bohn. It is not an official Hindsight or Vectorize release, and it is not affiliated with Vectorize.
+
+---
 
 A zero-dependency Cursor / Agent Plugin (`plugin.json` + `mcp.json` + stdio MCP server + skill) for using a **self-hosted [Hindsight](https://github.com/hindsightai/hindsight)** memory instance with Grok Bot and Cursor—matching and improving on [Hermes Agent's Hindsight integration](https://github.com/hindsightai/hindsight/tree/main/hindsight-integrations/hermes), with built-in **self-hosted maintenance & TLC** tooling.
 
@@ -88,7 +122,7 @@ npm test
 
 # Install locally for Cursor IDE (real directory, not a symlink)
 mkdir -p ~/.cursor/plugins/local/hindsight-memory
-cp -R plugin.json mcp.json package.json LICENSE server skills ~/.cursor/plugins/local/hindsight-memory/
+cp -R plugin.json mcp.json package.json LICENSE server skills assets .cursor-plugin ~/.cursor/plugins/local/hindsight-memory/
 
 # Smoke-test the installed copy
 HINDSIGHT_SERVER_PATH=~/.cursor/plugins/local/hindsight-memory/server/index.mjs node test/smoke.mjs
