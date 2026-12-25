@@ -1,11 +1,11 @@
 # hindsight-grokbot
 
-A zero-dependency Cursor / Agent Plugin (`plugin.json` + `mcp.json` + stdio MCP server + skill) for using a **self-hosted [Hindsight](https://github.com/vectorize-io/hindsight)** memory instance with Grok Bot and Cursor—matching and improving on [Hermes Agent's Hindsight integration](https://github.com/vectorize-io/hindsight/tree/main/hindsight-integrations/hermes), with built-in **self-hosted maintenance & TLC** tooling.
+A zero-dependency Cursor / Agent Plugin (`plugin.json` + `mcp.json` + stdio MCP server + skill) for using a **self-hosted [Hindsight](https://github.com/hindsightai/hindsight)** memory instance with Grok Bot and Cursor—matching and improving on [Hermes Agent's Hindsight integration](https://github.com/hindsightai/hindsight/tree/main/hindsight-integrations/hermes), with built-in **self-hosted maintenance & TLC** tooling.
 
 ## How this compares to Hermes Agent & Hindsight's built-in MCP
 
-- **Hermes Agent ([hindsight-integrations/hermes](https://github.com/vectorize-io/hindsight/tree/main/hindsight-integrations/hermes) / [docs](https://github.com/vectorize-io/hindsight/blob/main/hindsight-docs/docs-integrations/hermes.md)):** Exposes 7 agent tools (`hindsight_retain`, `hindsight_recall`, `hindsight_reflect`, `hindsight_search_pages`, `hindsight_read_page`, `hindsight_list_pages`, `hindsight_create_page`) plus Python-runtime per-turn hooks.
-- **Hindsight's built-in MCP server ([docs](https://github.com/vectorize-io/hindsight/blob/main/skills/hindsight-docs/references/developer/mcp-server.md)):** Hindsight ships a Streamable HTTP MCP server at `/mcp` and `/mcp/{bank_id}/` (27 tools in single-bank mode, 30+ in multi-bank mode) focused on memory, mental models, pages, directives, documents, and sessions.
+- **Hermes Agent ([hindsight-integrations/hermes](https://github.com/hindsightai/hindsight/tree/main/hindsight-integrations/hermes) / [docs](https://github.com/hindsightai/hindsight/blob/main/hindsight-docs/docs-integrations/hermes.md)):** Exposes 7 agent tools (`hindsight_retain`, `hindsight_recall`, `hindsight_reflect`, `hindsight_search_pages`, `hindsight_read_page`, `hindsight_list_pages`, `hindsight_create_page`) plus Python-runtime per-turn hooks.
+- **Hindsight's built-in MCP server ([docs](https://github.com/hindsightai/hindsight/blob/main/skills/hindsight-docs/references/developer/mcp-server.md)):** Hindsight ships a Streamable HTTP MCP server at `/mcp` and `/mcp/{bank_id}/` (27 tools in single-bank mode, 30+ in multi-bank mode) focused on memory, mental models, pages, directives, documents, and sessions.
 - **What `hindsight-grokbot` adds:**
   1. **Zero-dep stdio Agent Plugin** (`plugin.json` + `mcp.json` + `SKILL.md`)—no npm install, works directly with local Agent Plugin hosts.
   2. **Richer memory workflow than Hermes's 7 tools:** adds `prefer_observations`, `temporal_window`, `abstain`, structured `response_schema`, `hindsight_list_memories`, `hindsight_invalidate_memories` (clean soft-invalidation of wrong/duplicate facts with an audit reason), `hindsight_refresh_mental_model`, and `hindsight_directives`.
@@ -24,7 +24,7 @@ A zero-dependency Cursor / Agent Plugin (`plugin.json` + `mcp.json` + stdio MCP 
 - `BankHealth = { ok, api_url, auth_configured, bank_id, live, ready, api_version, features, stats, llm_health, warnings }`
 - `Operation = { id, task_type, status, items_count, document_id, error_message, retry_count, created_at, updated_at }`
 
-## Tools (20)
+## Tools (22)
 
 ### Core Memory
 | Tool | Hindsight Endpoint | Purpose |
@@ -137,3 +137,22 @@ Create these as Grok Bot routines (scheduled tasks) that use this plugin. They a
 3. Remind the owner to verify backups (`hindsight-admin backup` or Postgres/volume snapshots).
 
 > **Grok Bot note:** Grok Bot loads plugins from the Cursor dashboard / marketplace rather than `~/.cursor/plugins/local`. Local installation proves the plugin in Cursor IDE; to use it inside Grok Bot, connect it via your dashboard/marketplace plugin flow (or point Grok Bot's MCP settings at `node /path/to/hindsight-grokbot/server/index.mjs`).
+
+
+## Coding Agents 0.10
+
+This community plugin by Will Bohn adds the Hindsight Coding Agents 0.10 feature set to the existing zero-dependency stdio server. It is not an official Hindsight or Vectorize release. Upstream source: [hindsightai/hindsight](https://github.com/hindsightai/hindsight).
+
+| Feature | How to use it |
+|---|---|
+| Sessions API and Thoughts | `hindsight_append_session` posts to `/v1/default/banks/{bank}/sessions/{sessionId}` and returns `thoughts` and `checking`. Message ids are deterministic from role, text, and occurrence count. Batches are capped at 200. `sessionsApi: false` or `HINDSIGHT_SESSIONS_API=false` writes per-turn retains. A JSON 404/405 falls back to retain and reports `via: retain_fallback`. A non-JSON gateway 404/405 is an error. |
+| Thoughts injection | Automatic per-turn injection (`autoInject: "thoughts"`) requires host hooks. Grok Bot MCP + skills plugins do not run those hooks, so sessions and thoughts are explicit tool calls. |
+| Reflect sources | `reflectIncludeSources` / `HINDSIGHT_REFLECT_INCLUDE_SOURCES` (default false), or per-call `include_sources`. Sends `include: { facts: {} }` and returns `answer` plus `sources` with text truncated to 500 characters. Existing `text` is unchanged. |
+| Entities and document ids | `entities: [{ text, type }]` on retain and `hindsight_ingest_document`, sent only when non-empty. Non-Latin titles get a short hash suffix. Unchanged content does not re-apply entities until the document is reprocessed. |
+| Recall tag groups | `recallTagGroups` in `~/.hindsight/coding-agent.json` (or `HINDSIGHT_CONFIG`, or `HINDSIGHT_CONFIG_JSON`). Groups that share a tag with the resolved recall tags are unioned in, except when the match mode is `all` or `all_strict`. |
+| Git origin placeholders | `{gitOwner}`, `{gitRepoFullName}` (`/` becomes `:`), and `{repoUrl}` in bank ids, tags, and metadata. Read from `.git/config`. Linked worktrees use the main repository. `HINDSIGHT_MCP_PROJECT_CWD` or `project_dir` selects the project. `$HOME` is ignored. Missing origin becomes `unknown`. |
+| Auth and redirects | `apiTokenEnv`, `apiHeaders`, and `apiHeadersCommand` (10s timeout, shared refresh, last good value kept, one retry on 401/403). Redirects are manual: same-host redirects are followed up to 5 times; cross-host redirects and https to http downgrades are refused. HTTP 402 means the account is out of credits. Works with self-hosted URLs and `https://api.hindsight.ai`. |
+| Page search floor | `pageSearchMinScores` defaults to `{"semantic": 0.55}` and is sent as `min_scores`. Invalid config is ignored with a warning. HTTP 400 mentioning `min_scores` retries once without the floor. The score scale depends on the embedder. |
+| Project scoping | Opt-in `projectScoping: true` or `HINDSIGHT_PROJECT_SCOPING=true`. Off by default, and off means no behavior change. Page search stays unscoped. Writes reject both `project:*` and `scope:global`, and reject multiple `project:*` tags. Reads use `scope` `current` (default), `global`, or `all`, plus `project` only with `scope=current`. Tags are retrieval hygiene, not authorization. |
+
+Config precedence: config file, then `HINDSIGHT_CONFIG_JSON`, then individual `HINDSIGHT_*` environment variables. Existing 0.2.0 environment variables keep their meaning.

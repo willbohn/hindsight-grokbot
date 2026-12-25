@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Local mock Hindsight HTTP server for stdio MCP smoke tests.
-// Response shapes follow vectorize-io/hindsight hindsight-api-slim/hindsight_api/api/http.py (main, 2026-12-18).
+// Response shapes follow hindsightai/hindsight hindsight-api-slim/hindsight_api/api/http.py (main, 2026-12-18).
 import http from "node:http";
 
 const NGINX_502 =
@@ -14,6 +14,13 @@ export function startMockHindsight({
   mode = "normal", // normal | proxy502 | html200 | stall
   missingBanks = [],
   bigList = 0,
+  sessions = "ok", // ok | json404 | html404 | json405 | html405
+  rejectMinScores = false,
+  status402 = false,
+  redirect = null, // { status, location } applied to every request
+  headerName = null, // if set, require this request header to equal headerValue
+  headerValue = null,
+  reflectSources = false,
 } = {}) {
   const requests = [];
   const memories = new Map([
@@ -50,6 +57,7 @@ export function startMockHindsight({
       query: Object.fromEntries(url.searchParams.entries()),
       queryAll: [...url.searchParams.entries()],
       auth: req.headers.authorization || null,
+      headers: { ...req.headers },
       body,
     });
 
@@ -72,6 +80,14 @@ export function startMockHindsight({
       return; // never finishes the body
     }
 
+    if (redirect) {
+      res.writeHead(redirect.status, { Location: typeof redirect.location === "function" ? redirect.location(req) : redirect.location });
+      return res.end();
+    }
+    if (status402) return json(402, { detail: "Payment required" });
+    if (headerName && req.headers[headerName.toLowerCase()] !== headerValue) {
+      return json(401, { detail: "missing " + headerName });
+    }
     if (requireBearer && !url.pathname.startsWith("/health")) {
       if (req.headers.authorization !== "Bearer " + requireBearer) {
         return json(401, { detail: "Invalid bearer token" });
@@ -163,11 +179,28 @@ export function startMockHindsight({
         entities: entitiesDisabled ? null : { Hindsight: { canonical_name: "Hindsight", observations: [] } },
       });
     }
+    const sess = sub.match(/^\/sessions\/(.+)$/);
+    if (m === "POST" && sess) {
+      if (sessions === "json404") return json(404, { detail: "Not Found" });
+      if (sessions === "json405") return json(405, { detail: "Method Not Allowed" });
+      if (sessions === "html404" || sessions === "html405") {
+        res.writeHead(sessions === "html404" ? 404 : 405, { "Content-Type": "text/html" });
+        return res.end("<html><head><title>404 Not Found</title></head><body>gateway</body></html>");
+      }
+      return json(200, {
+        thoughts: [{ id: 7, text: "Hindsight thought #7: prefer self-hosted.", source: "doc-1" }],
+        checking: true,
+      });
+    }
+
     if (m === "POST" && sub === "/reflect") {
+      const memories = reflectSources || (body && body.include && body.include.facts)
+        ? [{ id: "mem-1", document_id: "doc-1", type: "world", text: "S".repeat(800) }]
+        : ["mem-1"];
       return json(200, {
         text: "Based on stored facts, Will prefers self-hosted Hindsight.",
         abstained: false,
-        based_on: { memories: ["mem-1"] },
+        based_on: { memories },
         structured_output: body?.response_schema ? { summary: "self-hosted" } : null,
         usage: { input_tokens: 100, output_tokens: 24 },
       });
@@ -202,6 +235,9 @@ export function startMockHindsight({
       return json(200, { roots: [{ id: "page-1", name: "Infrastructure", kind: "page", mental_model_id: "mm-1", children: [] }] });
     }
     if (m === "GET" && sub === "/pages/search") {
+      if (rejectMinScores && url.searchParams.has("min_scores")) {
+        return json(400, { detail: "min_scores is not supported by this server" });
+      }
       return json(200, { results: [{ id: "page-1", name: "Infrastructure", score: 0.92 }], total: 1 });
     }
     if (m === "GET" && sub === "/pages/page-1") {

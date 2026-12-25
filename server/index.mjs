@@ -1,9 +1,14 @@
 #!/usr/bin/env node
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { exec } from "node:child_process";
 // Hindsight Memory MCP server: zero-dependency stdio JSON-RPC (MCP) client for self-hosted Hindsight.
-// Endpoints and schemas verified against vectorize-io/hindsight hindsight-api-slim/hindsight_api/api/http.py.
+// Endpoints and schemas verified against hindsightai/hindsight hindsight-api-slim/hindsight_api/api/http.py.
 
 const SERVER_NAME = "hindsight-memory";
-const SERVER_VERSION = "0.2.0";
+const SERVER_VERSION = "0.3.0";
 const DEFAULT_API_URL = "http://localhost:8888";
 const DEFAULT_BANK_ID = "default";
 const DEFAULT_TIMEOUT_SECS = 30;
@@ -23,10 +28,306 @@ function envValue(name) {
   return t;
 }
 
+
+// ---------- 0.10 config file (~/.hindsight/coding-agent.json) ----------
+// Precedence (low -> high): config file, HINDSIGHT_CONFIG_JSON, individual HINDSIGHT_* env vars.
+// Existing 0.2.0 env vars keep their meaning.
+function warn(msg) {
+  process.stderr.write("hindsight-memory: " + msg + "\n");
+}
+
+function readJsonObjectFile(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    if (e && e.code !== "ENOENT") warn("ignoring config at " + file + ": " + (e.message || e));
+    return {};
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    warn("ignoring config at " + file + ": expected a JSON object");
+  } catch (e) {
+    warn("ignoring invalid config at " + file + ": " + (e.message || e));
+  }
+  return {};
+}
+
+function loadFileConfig() {
+  const explicit = envValue("HINDSIGHT_CONFIG");
+  const file = explicit ? explicit.replace(/^~(?=$|\/)/, os.homedir()) : path.join(os.homedir(), ".hindsight", "coding-agent.json");
+  const out = { ...readJsonObjectFile(file) };
+  const inline = envValue("HINDSIGHT_CONFIG_JSON");
+  if (inline) {
+    try {
+      const parsed = JSON.parse(inline);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) Object.assign(out, parsed);
+      else warn("ignoring HINDSIGHT_CONFIG_JSON: expected a JSON object");
+    } catch (e) {
+      warn("ignoring invalid HINDSIGHT_CONFIG_JSON: " + (e.message || e));
+    }
+  }
+  return out;
+}
+
+function parseBool(v) {
+  if (typeof v === "boolean") return v;
+  if (typeof v !== "string") return undefined;
+  const t = v.trim().toLowerCase();
+  if (["1", "true", "yes", "on"].includes(t)) return true;
+  if (["0", "false", "no", "off"].includes(t)) return false;
+  return undefined;
+}
+
+function stringList(v) {
+  if (Array.isArray(v)) return v.filter((t) => typeof t === "string" && t.trim()).map((t) => t.trim());
+  if (typeof v === "string") {
+    const t = v.trim();
+    if (t.startsWith("[")) {
+      try { return stringList(JSON.parse(t)); } catch { return []; }
+    }
+    return t.split(",").map((s) => s.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+function stringMap(v) {
+  if (typeof v === "string") {
+    try { v = JSON.parse(v); } catch { return {}; }
+  }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+  return Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === "string"));
+}
+
+const TAGS_MATCH_MODES = ["any", "all", "any_strict", "all_strict"];
+const DEFAULT_PAGE_SEARCH_MIN_SCORES = { semantic: 0.55 };
+
+// Returns an object of floors, or undefined to send no floor. Invalid config is ignored with a warning.
+function resolvePageSearchMinScores(raw, source) {
+  if (raw === undefined || raw === null || raw === "") return { ...DEFAULT_PAGE_SEARCH_MIN_SCORES };
+  let value = raw;
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch {
+      warn("ignoring " + source + " — not valid JSON; using the default");
+      return { ...DEFAULT_PAGE_SEARCH_MIN_SCORES };
+    }
+  }
+  if (typeof value !== "object" || Array.isArray(value)) {
+    warn('ignoring ' + source + ' — expected an object like {"semantic": 0.55}; using the default');
+    return { ...DEFAULT_PAGE_SEARCH_MIN_SCORES };
+  }
+  if (!Object.keys(value).length) return undefined; // {} disables the floor
+  const out = {};
+  for (const [key, v] of Object.entries(value)) {
+    const numeric = typeof v === "number" && Number.isFinite(v);
+    if ((key === "semantic" || key === "keyword") && numeric && !(key === "semantic" && (v < 0 || v > 1))) {
+      out[key] = v;
+    } else {
+      warn("ignoring " + source + "." + key + "=" + JSON.stringify(v) + " — page search takes numeric semantic (0-1) and keyword floors");
+    }
+  }
+  return Object.keys(out).length ? out : { ...DEFAULT_PAGE_SEARCH_MIN_SCORES };
+}
+
+function resolveTagGroups(raw) {
+  let v = raw;
+  if (typeof v === "string") {
+    try { v = JSON.parse(v); } catch { return []; }
+  }
+  if (!Array.isArray(v)) return [];
+  return v.filter((g) => Array.isArray(g)).map((g) => stringList(g)).filter((g) => g.length > 0);
+}
+
+// ---------- git origin (no git subprocess) ----------
+function isHome(dir) {
+  try {
+    return fs.realpathSync(dir) === fs.realpathSync(os.homedir());
+  } catch {
+    return path.resolve(dir) === path.resolve(os.homedir());
+  }
+}
+
+function readTextOrNull(p) {
+  try { return fs.readFileSync(p, "utf8"); } catch { return null; }
+}
+
+function kindOf(p) {
+  try {
+    const st = fs.statSync(p);
+    return st.isDirectory() ? "dir" : "file";
+  } catch { return "none"; }
+}
+
+// Walks up from dir. Returns { root, commonDir } for the main worktree, resolving linked
+// worktrees (.git file "gitdir:" -> commondir) so they share the main repository.
+function findGitLayout(dir) {
+  let current = path.resolve(dir);
+  for (;;) {
+    const dotGit = path.join(current, ".git");
+    const kind = kindOf(dotGit);
+    let gitDir = null;
+    if (kind === "dir") gitDir = dotGit;
+    else if (kind === "file") {
+      const m = /^\s*gitdir:\s*(.+?)\s*$/m.exec(readTextOrNull(dotGit) || "");
+      if (m) gitDir = path.isAbsolute(m[1]) ? m[1] : path.resolve(current, m[1]);
+    }
+    if (gitDir && kindOf(gitDir) === "dir") {
+      const pointer = kindOf(path.join(gitDir, "commondir")) === "file" ? (readTextOrNull(path.join(gitDir, "commondir")) || "").trim() : "";
+      const commonDir = pointer ? (path.isAbsolute(pointer) ? pointer : path.resolve(gitDir, pointer)) : gitDir;
+      if (kindOf(commonDir) !== "dir") return null;
+      const root = path.basename(commonDir) === ".git" ? path.dirname(commonDir) : current;
+      return { root, commonDir };
+    }
+    const parent = path.dirname(current);
+    if (parent === current || isHome(current)) return null;
+    current = parent;
+  }
+}
+
+function parseRemoteUrl(raw) {
+  const trimmed = String(raw).trim().replace(/[?#].*$/, "");
+  if (!trimmed || /^file:/i.test(trimmed) || /^[a-z]:[\\/]/i.test(trimmed) || trimmed.startsWith("/")) return null;
+  let url;
+  let p;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    let u;
+    try { u = new URL(trimmed); } catch { return null; }
+    url = u.protocol + "//" + u.host + u.pathname; // drops user:pass@, query, fragment
+    p = u.pathname;
+  } else {
+    const scp = /^(?:[^@/]+@)?([^:/]+):(.+)$/.exec(trimmed);
+    if (!scp) return null;
+    url = scp[1] + ":" + scp[2];
+    p = scp[2];
+  }
+  const parts = p.replace(/\.git\/?$/, "").split("/").filter(Boolean);
+  if (parts.length < 2) return null;
+  return { owner: parts.slice(0, -1).join("/"), fullName: parts.join("/"), url };
+}
+
+function gitOrigin(commonDir) {
+  const config = readTextOrNull(path.join(commonDir, "config"));
+  if (config === null) return null;
+  let inOrigin = false;
+  for (const line of config.split(/\r?\n/)) {
+    const section = /^\s*\[([^\]]*)\]/.exec(line);
+    if (section) {
+      inOrigin = /^remote\s+"origin"$/i.test(section[1].trim());
+      continue;
+    }
+    const m = inOrigin && /^\s*url\s*=\s*(.*)$/i.exec(line);
+    if (m) {
+      const quoted = /^"(.*)"/.exec(m[1]);
+      return parseRemoteUrl(quoted ? quoted[1] : m[1].replace(/\s[#;].*$/, ""));
+    }
+  }
+  return null;
+}
+
+// Project directory: explicit argument, else HINDSIGHT_MCP_PROJECT_CWD, else config projectDir.
+// Never process.cwd(). $HOME is not a project.
+function projectDirOf(cfg, explicit) {
+  const cand = (typeof explicit === "string" && explicit.trim()) || envValue("HINDSIGHT_MCP_PROJECT_CWD") || cfg.projectDir;
+  if (!cand || !path.isAbsolute(cand)) return null;
+  if (kindOf(cand) !== "dir" || isHome(cand)) return null;
+  return path.resolve(cand);
+}
+
+// Project identity for scoping: main git root (worktrees share it), else nearest AGENTS.md ancestor.
+function projectIdentity(cfg, explicit) {
+  const dir = projectDirOf(cfg, explicit);
+  if (!dir) return { cwd: dir, root: null, tag: null, origin: null };
+  const layout = findGitLayout(dir);
+  let root = layout ? layout.root : null;
+  if (root && isHome(root)) root = null;
+  if (!root) {
+    let cur = dir;
+    while (cur && !isHome(cur)) {
+      if (kindOf(path.join(cur, "AGENTS.md")) === "file") { root = cur; break; }
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  const origin = layout ? gitOrigin(layout.commonDir) : null;
+  if (!root) return { cwd: dir, root: null, tag: null, origin };
+  // owner:repo when an origin exists, so same-named repositories do not collide.
+  const name = origin ? origin.fullName.replaceAll("/", ":") : path.basename(root);
+  return { cwd: dir, root, tag: "project:" + name, origin };
+}
+
+const PLACEHOLDER = /\{([a-zA-Z_]+)\}/g;
+function applyPlaceholders(value, cfg, explicitDir) {
+  if (typeof value !== "string" || !value.includes("{")) return value;
+  let ident;
+  const get = () => (ident ??= projectIdentity(cfg, explicitDir));
+  return value.replace(PLACEHOLDER, (whole, name) => {
+    if (name === "gitOwner") { const o = get().origin; return o ? o.owner.replaceAll("/", ":") : "unknown"; }
+    if (name === "gitRepoFullName") { const o = get().origin; return o ? o.fullName.replaceAll("/", ":") : "unknown"; }
+    if (name === "repoUrl") { const o = get().origin; return o ? o.url : "unknown"; }
+    if (name === "gitProject" || name === "project") { const r = get().root; return r ? path.basename(r) : "unknown"; }
+    return whole;
+  });
+}
+
+function applyPlaceholdersDeep(value, cfg, explicitDir) {
+  if (typeof value === "string") return applyPlaceholders(value, cfg, explicitDir);
+  if (Array.isArray(value)) return value.map((v) => applyPlaceholdersDeep(v, cfg, explicitDir));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, applyPlaceholdersDeep(v, cfg, explicitDir)]));
+  }
+  return value;
+}
+
+// ---------- apiHeadersCommand ----------
+const COMMAND_TIMEOUT_MS = 10000;
+const headerCommandState = new Map(); // key -> { last, current, refreshing }
+function commandHeadersProvider(commands) {
+  const entries = Object.entries(commands || {});
+  if (!entries.length) return null;
+  const key = JSON.stringify(entries);
+  if (!headerCommandState.has(key)) headerCommandState.set(key, { last: {}, current: null, refreshing: null });
+  const st = headerCommandState.get(key);
+  const runAll = async () => {
+    const out = { ...st.last };
+    await Promise.all(entries.map(([name, command]) => new Promise((resolve) => {
+      exec(command, { timeout: COMMAND_TIMEOUT_MS }, (err, stdout, stderr) => {
+        if (err) {
+          const why = err.killed ? "timed out after 10s" : "failed (exit " + String(err.code) + "): " + String(stderr || "").trim().slice(0, 300);
+          warn("apiHeadersCommand." + name + ": the command " + why + " — keeping the last good value");
+        } else {
+          const value = String(stdout).trim();
+          if (value) out[name] = value;
+          else warn("apiHeadersCommand." + name + ": the command printed nothing — keeping the last good value");
+        }
+        resolve();
+      });
+    })));
+    st.last = out;
+    return out;
+  };
+  return (refresh) => {
+    if (refresh && !st.refreshing) st.current = st.refreshing = runAll().finally(() => { st.refreshing = null; });
+    else if (!st.current) st.current = runAll();
+    return st.refreshing || st.current;
+  };
+}
+
 function getConfig() {
-  const apiUrl = normalizeApiUrl(envValue("HINDSIGHT_API_URL") || DEFAULT_API_URL);
-  const bankId = envValue("HINDSIGHT_BANK_ID") || DEFAULT_BANK_ID;
-  const apiKey = envValue("HINDSIGHT_API_KEY");
+  const file = loadFileConfig();
+  const pick = (envName, key) => {
+    const e = envValue(envName);
+    if (e !== undefined) return e;
+    return file[key];
+  };
+  const apiUrl = normalizeApiUrl(envValue("HINDSIGHT_API_URL") || (typeof file.apiUrl === "string" && file.apiUrl.trim()) || DEFAULT_API_URL);
+  const bankId = envValue("HINDSIGHT_BANK_ID") || (typeof file.bankId === "string" && file.bankId.trim()) || DEFAULT_BANK_ID;
+  // Token: HINDSIGHT_API_KEY (existing) > HINDSIGHT_API_TOKEN > apiTokenEnv (env name from config) > apiToken in config.
+  let apiKey = envValue("HINDSIGHT_API_KEY") || envValue("HINDSIGHT_API_TOKEN");
+  const apiTokenEnv = typeof file.apiTokenEnv === "string" ? file.apiTokenEnv.trim() : envValue("HINDSIGHT_API_TOKEN_ENV");
+  if (!apiKey && apiTokenEnv) apiKey = envValue(apiTokenEnv);
+  if (!apiKey && typeof file.apiToken === "string" && file.apiToken.trim()) apiKey = file.apiToken.trim();
   const rawTimeout = envValue("HINDSIGHT_TIMEOUT_SECS") || envValue("HINDSIGHT_TIMEOUT");
   const timeoutSecs = rawTimeout && Number.isFinite(Number(rawTimeout)) && Number(rawTimeout) > 0
     ? Number(rawTimeout)
@@ -34,13 +335,48 @@ function getConfig() {
   const rawTags = envValue("HINDSIGHT_RETAIN_TAGS");
   const defaultRetainTags = rawTags
     ? rawTags.split(",").map((s) => s.trim()).filter(Boolean)
-    : [];
-  const defaultRetainContext = envValue("HINDSIGHT_RETAIN_CONTEXT");
+    : stringList(file.retainTags);
+  const defaultRetainContext = envValue("HINDSIGHT_RETAIN_CONTEXT") || (typeof file.retainContext === "string" ? file.retainContext : undefined);
   const rawMax = envValue("HINDSIGHT_MAX_RESPONSE_CHARS");
   const maxResponseChars = rawMax && Number.isFinite(Number(rawMax)) && Number(rawMax) >= 2000
     ? Math.floor(Number(rawMax))
     : DEFAULT_MAX_RESPONSE_CHARS;
-  return { apiUrl, bankId, apiKey, timeoutSecs, defaultRetainTags, defaultRetainContext, maxResponseChars };
+
+  const boolOf = (envName, key, dflt) => {
+    const e = parseBool(envValue(envName));
+    if (e !== undefined) return e;
+    const f = parseBool(file[key]);
+    return f !== undefined ? f : dflt;
+  };
+  const sessionsApi = boolOf("HINDSIGHT_SESSIONS_API", "sessionsApi", true);
+  const reflectIncludeSources = boolOf("HINDSIGHT_REFLECT_INCLUDE_SOURCES", "reflectIncludeSources", false);
+  const projectScoping = boolOf("HINDSIGHT_PROJECT_SCOPING", "projectScoping", false);
+
+  const recallTags = envValue("HINDSIGHT_RECALL_TAGS") ? stringList(envValue("HINDSIGHT_RECALL_TAGS")) : stringList(file.recallTags);
+  const matchRaw = envValue("HINDSIGHT_RECALL_TAGS_MATCH") || file.recallTagsMatch;
+  const recallTagsMatch = TAGS_MATCH_MODES.includes(matchRaw) ? matchRaw : "any";
+  const groupsRaw = envValue("HINDSIGHT_RECALL_TAG_GROUPS") ?? file.recallTagGroups;
+  const recallTagGroups = resolveTagGroups(groupsRaw);
+  const recallExcludeTags = envValue("HINDSIGHT_RECALL_EXCLUDE_TAGS") ? stringList(envValue("HINDSIGHT_RECALL_EXCLUDE_TAGS")) : stringList(file.recallExcludeTags);
+  const retainMetadata = stringMap(envValue("HINDSIGHT_RETAIN_METADATA") ?? file.retainMetadata);
+
+  const floorEnv = envValue("HINDSIGHT_PAGE_SEARCH_MIN_SCORES");
+  const pageSearchMinScores = floorEnv !== undefined
+    ? resolvePageSearchMinScores(floorEnv, "HINDSIGHT_PAGE_SEARCH_MIN_SCORES")
+    : resolvePageSearchMinScores(file.pageSearchMinScores, "pageSearchMinScores");
+
+  const apiHeaders = stringMap(envValue("HINDSIGHT_API_HEADERS") ?? file.apiHeaders);
+  const apiHeadersCommand = stringMap(file.apiHeadersCommand);
+  const projectDir = typeof file.projectDir === "string" ? file.projectDir : undefined;
+
+  let apiHost = "";
+  try { apiHost = new URL(apiUrl).hostname; } catch {}
+  return {
+    apiUrl, bankId, apiKey, timeoutSecs, defaultRetainTags, defaultRetainContext, maxResponseChars,
+    sessionsApi, reflectIncludeSources, projectScoping,
+    recallTags, recallTagsMatch, recallTagGroups, recallExcludeTags, retainMetadata,
+    pageSearchMinScores, apiHeaders, apiHeadersCommand, projectDir, apiHost,
+  };
 }
 
 // Accepts bare hosts ("hindsight.tailnet:8888" -> http://...), strips trailing slashes and
@@ -82,8 +418,9 @@ function encodeDocPath(docId) {
 }
 
 function resolveBank(args, cfg) {
-  const b = args && typeof args.bank_id === "string" && args.bank_id.trim() ? args.bank_id.trim() : cfg.bankId;
+  let b = args && typeof args.bank_id === "string" && args.bank_id.trim() ? args.bank_id.trim() : cfg.bankId;
   if (!b) throw new ToolError("invalid_args", "bank_id is required");
+  b = applyPlaceholders(b, cfg, args && args.project_dir);
   return b;
 }
 
@@ -145,10 +482,68 @@ function networkHint(code, apiUrl) {
   }
 }
 
-async function hsFetch(cfg, method, path, { query, body, timeoutSecs } = {}) {
-  const url = cfg.apiUrl + path + buildQuery(query);
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECTS = 5;
+
+// redirect: "manual". Follows same-host redirects (max 5). Refuses cross-host redirects and
+// https -> http downgrades so apiHeaders / bearer tokens never leak and an auth-proxy login
+// page (302 -> HTML 200) or a foreign JSON 200 can never pass as success.
+async function fetchWithRedirectPolicy(cfg, url, init) {
+  const host = new URL(cfg.apiUrl).hostname;
+  let target = url;
+  let method = init.method;
+  let body = init.body;
+  for (let hops = 0; ; hops++) {
+    const headers = { ...init.headers };
+    const t = new URL(target);
+    if (t.hostname !== host) {
+      for (const k of Object.keys(headers)) {
+        if (/^(authorization|cookie|proxy-authorization)$/i.test(k) || Object.keys(cfg.apiHeaders || {}).some((h) => h.toLowerCase() === k.toLowerCase()) || Object.keys(cfg.apiHeadersCommand || {}).some((h) => h.toLowerCase() === k.toLowerCase())) delete headers[k];
+      }
+    }
+    const res = await fetch(target, { ...init, method, body, headers, redirect: "manual" });
+    const location = REDIRECT_STATUSES.has(res.status) ? res.headers.get("location") : null;
+    if (!location) return res;
+    let next;
+    try { next = new URL(location, target); } catch { return res; }
+    const from = new URL(target);
+    if (next.hostname !== host || (from.protocol === "https:" && next.protocol !== "https:")) {
+      try { await res.body?.cancel(); } catch {}
+      const why = next.hostname === host
+        ? "refused an https -> http downgrade so credentials are not sent unencrypted; use the https URL in HINDSIGHT_API_URL"
+        : "refused a cross-host redirect; this is most likely an auth proxy (e.g. Cloudflare Access) sending the request to a login page, or a misconfigured proxy. Check HINDSIGHT_API_URL, apiHeaders / apiHeadersCommand";
+      throw new ToolError("redirect_refused", "Hindsight " + method + " " + new URL(url).pathname + " was redirected to " + next.origin + " and never reached Hindsight — " + why + ".", {
+        status: res.status,
+        location: next.origin,
+      });
+    }
+    try { await res.body?.cancel(); } catch {}
+    if (hops + 1 > MAX_REDIRECTS) {
+      throw new ToolError("redirect_refused", "Hindsight " + method + " " + new URL(url).pathname + " redirected more than " + MAX_REDIRECTS + " times.", { status: res.status });
+    }
+    if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST")) {
+      if (method !== "GET" && method !== "HEAD") { method = "GET"; body = undefined; }
+    }
+    target = next.href;
+  }
+}
+
+async function buildHeaders(cfg, provider, refresh) {
   const headers = { Accept: "application/json" };
   if (cfg.apiKey) headers.Authorization = "Bearer " + cfg.apiKey;
+  // Fixed and command headers are only ever attached to the configured API host (checked per hop).
+  for (const [k, v] of Object.entries(cfg.apiHeaders || {})) headers[k] = v;
+  if (provider) {
+    const fromCmd = await provider(refresh);
+    for (const [k, v] of Object.entries(fromCmd || {})) headers[k] = v;
+  }
+  return headers;
+}
+
+async function hsFetch(cfg, method, path, { query, body, timeoutSecs } = {}) {
+  const url = cfg.apiUrl + path + buildQuery(query);
+  const provider = commandHeadersProvider(cfg.apiHeadersCommand);
+  let headers = await buildHeaders(cfg, provider, false);
   let payload;
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -168,8 +563,20 @@ async function hsFetch(cfg, method, path, { query, body, timeoutSecs } = {}) {
   let text;
   try {
     try {
-      res = await fetch(url, { method, headers, body: payload, signal: controller.signal, redirect: "follow" });
+      res = await fetchWithRedirectPolicy(cfg, url, { method, headers, body: payload, signal: controller.signal });
+      if (provider && (res.status === 401 || res.status === 403)) {
+        // Refresh command headers once (shared across concurrent calls) and retry.
+        const before = JSON.stringify(headers);
+        const fresh = await buildHeaders(cfg, provider, true);
+        if (body !== undefined) fresh["Content-Type"] = "application/json";
+        if (JSON.stringify(fresh) !== before) {
+          try { await res.body?.cancel(); } catch {}
+          headers = fresh;
+          res = await fetchWithRedirectPolicy(cfg, url, { method, headers, body: payload, signal: controller.signal });
+        }
+      }
     } catch (err) {
+      if (err instanceof ToolError) throw err;
       if (controller.signal.aborted) throw timeoutError();
       // Walk the cause chain: proxies/tunnels may wrap the underlying socket error.
       let code = err?.code || "";
@@ -226,7 +633,10 @@ async function hsFetch(cfg, method, path, { query, body, timeoutSecs } = {}) {
       : status === 502 || status === 503 || status === 504 ? "unavailable"
       : "upstream";
     let hint = "";
-    if (category === "auth") {
+    if (status === 402) {
+      category = "payment_required";
+      hint = " Hint: HTTP 402 means the Hindsight account is out of credits (or the plan quota is exhausted). Add credits or wait for the quota to reset; retrying will not help.";
+    } else if (category === "auth") {
       hint = cfg.apiKey
         ? " Hint: HINDSIGHT_API_KEY was sent but rejected — check it matches the server's API key (HINDSIGHT_API_TENANT_API_KEY)."
         : " Hint: the server requires authentication but HINDSIGHT_API_KEY is not set — set it to the server's API key.";
@@ -322,9 +732,9 @@ function shapeDirective(d) {
 }
 
 // ---------- tool definitions ----------
-const READ_ANNOT = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
-const WRITE_ANNOT = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
-const DESTRUCTIVE_ANNOT = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
+const READ_ANNOT = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const WRITE_ANNOT = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+const DESTRUCTIVE_ANNOT = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 
 const BANK_PROP = {
   type: "string",
@@ -365,6 +775,8 @@ const TOOLS = [
         },
         async: { type: "boolean", description: "If true, enqueue retention asynchronously and return an operation_id (default false)." },
         document_tags: { type: "array", items: { type: "string" }, description: "Optional tags applied to all items in the request." },
+        entities: { type: "array", items: { type: "object", properties: { text: { type: "string" }, type: { type: "string" } }, required: ["text"] }, description: "Optional entities for the retained memory, e.g. [{text: 'build-server', type: 'HOST'}]. Sent only when non-empty. Unchanged content does not re-apply entities until reprocessed." },
+        project_dir: { type: "string", description: "Optional absolute project directory used to resolve git origin placeholders." },
       },
     },
   },
@@ -434,6 +846,7 @@ const TOOLS = [
         abstain: { type: "boolean", description: "If true, allow Hindsight to abstain cleanly when memory lacks evidence." },
         apply_all_directives: { type: "boolean", description: "Whether to inject all active bank directives." },
         response_schema: { type: "object", description: "Optional JSON Schema for structured_output." },
+        include_sources: { type: "boolean", description: "Return the memories the answer was based on as sources (text truncated to 500 chars). Defaults to reflectIncludeSources / HINDSIGHT_REFLECT_INCLUDE_SOURCES (false)." },
       },
       required: ["query"],
     },
@@ -503,6 +916,7 @@ const TOOLS = [
         bank_id: BANK_PROP,
         query: { type: "string", description: "Search query." },
         limit: { type: "integer", description: "Max pages to return (default 10, max 50)." },
+        min_scores: { type: "object", description: "Optional relevance floor override, e.g. {semantic: 0.55}. Defaults to pageSearchMinScores ({semantic: 0.55}). Pass {} to disable." },
       },
       required: ["query"],
     },
@@ -728,7 +1142,241 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: "hindsight_ingest_document",
+    description:
+      "Save a document or durable notes into memory under a stable document id derived from the title. Also the correction mechanism: ingest a document titled 'Correction: <topic>' stating what memory claimed, what is actually true, and the evidence. Optional entities name what the document is about; re-saving a title with unchanged content does not apply new entities until the document is reprocessed.",
+    annotations: WRITE_ANNOT,
+    inputSchema: {
+      type: "object",
+      properties: {
+        bank_id: BANK_PROP,
+        title: { type: "string", description: "Document title. Non-Latin titles get a short hash suffix so ASCII slugging cannot collide." },
+        content: { type: "string", description: "Document text." },
+        document_id: { type: "string", description: "Optional explicit document id (overrides the title slug)." },
+        context: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        metadata: { type: "object", additionalProperties: { type: "string" } },
+        entities: { type: "array", items: { type: "object", properties: { text: { type: "string" }, type: { type: "string" } }, required: ["text"] }, description: "Entities this document is about, e.g. [{text: 'build-server', type: 'HOST'}]. Sent only when non-empty." },
+        async: { type: "boolean" },
+        project_dir: { type: "string", description: "Optional absolute project directory for git origin placeholders and project scoping." },
+      },
+      required: ["title", "content"],
+    },
+  },
+  {
+    name: "hindsight_append_session",
+    description:
+      "Append conversation turns to a Hindsight session via the Sessions API (POST .../sessions/{sessionId}) and return any thoughts the session has produced plus a checking flag. Message ids are deterministic from role + text + occurrence count, so re-sending after compaction does not duplicate turns. Batches are capped at 200 messages. Pass turn_end=true on the last message of a turn and acked_thought to acknowledge thoughts already shown. If sessionsApi is disabled, or the server answers 404/405 with a JSON API error, the turns are written with per-turn retain instead; the result says via=sessions_api or via=retain_fallback. A non-JSON 404/405 (proxy or gateway) is an error, not a silent fallback. Automatic per-turn thought injection (autoInject: thoughts) needs host hooks, which this MCP + skills plugin does not run; call this tool explicitly.",
+    annotations: WRITE_ANNOT,
+    inputSchema: {
+      type: "object",
+      properties: {
+        bank_id: BANK_PROP,
+        session_id: { type: "string", description: "Stable session id." },
+        messages: {
+          type: "array",
+          description: "Turns to append: { role: 'user'|'assistant'|'system', content, timestamp?, id? }.",
+          items: { type: "object", properties: { role: { type: "string" }, content: { type: "string" } }, required: ["role", "content"] },
+        },
+        turn_end: { type: "boolean", description: "Mark the end of the current turn (sent on the last batch)." },
+        acked_thought: { description: "Id of the last thought the agent has acknowledged." },
+        session: { type: "object", description: "Optional session options merged by the server (document_id, context, strategy, ...)." },
+        tags: { type: "array", items: { type: "string" } },
+        metadata: { type: "object", additionalProperties: { type: "string" } },
+        observation_scopes: {},
+        project_dir: { type: "string", description: "Optional absolute project directory for git origin placeholders and project scoping." },
+      },
+      required: ["session_id", "messages"],
+    },
+  },
 ];
+
+
+// ---------- 0.10 document ids, entities ----------
+function shortHash(s) {
+  return crypto.createHash("sha256").update(String(s)).digest("hex").slice(0, 12);
+}
+
+// ASCII slugging drops non-Latin characters, so distinct titles can collide. Append a short
+// content hash whenever the id/title has non-ASCII characters (or slugs to nothing).
+function disambiguateDocId(id) {
+  if (typeof id !== "string" || !id) return id;
+  if (!/[^\x00-\x7f]/.test(id)) return id;
+  if (/--[0-9a-f]{12}$/.test(id)) return id;
+  return id + "--" + shortHash(id);
+}
+
+function slugTitle(title) {
+  const slug = String(title).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  if (/[^\x00-\x7f]/.test(title) || !slug) return (slug || "doc") + "--" + shortHash(title);
+  return slug;
+}
+
+function normalizeEntities(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw)) throw new ToolError("invalid_args", "'entities' must be an array of { text, type? }");
+  const out = [];
+  for (const e of raw) {
+    if (typeof e === "string" && e.trim()) { out.push({ text: e.trim() }); continue; }
+    if (!e || typeof e !== "object" || typeof e.text !== "string" || !e.text.trim()) {
+      throw new ToolError("invalid_args", "Each entity must be { text: string, type?: string }");
+    }
+    const ent = { text: e.text.trim() };
+    if (typeof e.type === "string" && e.type.trim()) ent.type = e.type.trim();
+    out.push(ent);
+  }
+  return out.length ? out : undefined; // sent only when non-empty
+}
+
+// ---------- recall tag groups ----------
+function expandRecallTagGroups(tags, groups, match) {
+  if (!tags.length || !groups.length) return tags;
+  if (match === "all" || match === "all_strict") return tags;
+  const own = new Set(tags);
+  const joined = groups.filter((g) => g.some((t) => own.has(t))).flat();
+  return joined.length ? [...new Set([...tags, ...joined])] : tags;
+}
+
+// ---------- project scoping (opt-in; tags are retrieval hygiene, not authorization) ----------
+const GLOBAL_TAG = "scope:global";
+const UNASSIGNED_TAG = "scope:unassigned";
+
+function scopeWrite(tags, cfg, explicitDir) {
+  const list = Array.isArray(tags) ? tags.filter((t) => typeof t === "string" && t.trim()).map((t) => t.trim()) : [];
+  const projects = [...new Set(list.filter((t) => t.startsWith("project:")))];
+  const global = list.includes(GLOBAL_TAG);
+  if (projects.length > 1) {
+    throw new ToolError("invalid_args", "Write rejected: multiple project:* tags (" + projects.join(", ") + "). A memory belongs to one project, or to scope:global.");
+  }
+  if (projects.length && global) {
+    throw new ToolError("invalid_args", "Write rejected: a write cannot carry both " + projects[0] + " and scope:global. Use one project:* for project facts, or scope:global only for shared preferences.");
+  }
+  const ident = projectIdentity(cfg, explicitDir);
+  let scopeTags;
+  if (projects.length === 1) scopeTags = projects;
+  else if (global) scopeTags = [GLOBAL_TAG];
+  else scopeTags = [ident.tag || UNASSIGNED_TAG];
+  const merged = [...new Set([...list, ...scopeTags])];
+  return { tags: merged, observation_scopes: [scopeTags], ident, scopeTags };
+}
+
+function scopeReadTags(args, cfg) {
+  const scope = args.scope === undefined ? "current" : args.scope;
+  if (!["current", "global", "all"].includes(scope)) throw new ToolError("invalid_args", "'scope' must be current, global, or all");
+  const project = args.project;
+  if (project !== undefined && project !== null) {
+    if (scope !== "current" || typeof project !== "string" || !project.trim() || /[\/\\\n\r]/.test(project)) {
+      throw new ToolError("invalid_args", "'project' requires scope=current and a project name without slashes");
+    }
+    const name = project.trim().replace(/^project:/, "");
+    return [GLOBAL_TAG, "project:" + name];
+  }
+  if (scope === "all") return null;
+  if (scope === "global") return [GLOBAL_TAG];
+  const ident = projectIdentity(cfg, args.project_dir);
+  return [GLOBAL_TAG, ident.tag || UNASSIGNED_TAG];
+}
+
+// Applies read scoping / recall tags / exclusions to a recall or reflect body.
+function applyReadFilters(body, args, cfg, { isRecall }) {
+  let tags = Array.isArray(args.tags) && args.tags.length ? args.tags.map((t) => applyPlaceholders(String(t), cfg, args.project_dir)) : null;
+  let match = args.tags_match;
+  if (!tags && cfg.recallTags.length) {
+    tags = cfg.recallTags.map((t) => applyPlaceholders(t, cfg, args.project_dir));
+    if (!match) match = cfg.recallTagsMatch;
+  }
+  if (tags) tags = expandRecallTagGroups(tags, cfg.recallTagGroups.map((g) => g.map((t) => applyPlaceholders(t, cfg, args.project_dir))), match || cfg.recallTagsMatch);
+
+  let scopeTags = null;
+  if (cfg.projectScoping) {
+    scopeTags = scopeReadTags(args, cfg);
+    if (scopeTags === null && isRecall && !(Array.isArray(args.types) && args.types.length)) {
+      body.types = ["observation", "world", "experience"];
+    }
+  }
+  const exclude = isRecall ? cfg.recallExcludeTags : [];
+  if (exclude.length) {
+    // tags and tag_groups are exclusive on the wire; move include filters into groups.
+    const groups = [];
+    if (tags && tags.length) groups.push({ tags, match: match || "any" });
+    if (scopeTags) groups.push({ tags: scopeTags, match: "any_strict" });
+    groups.push({ not: { tags: exclude, match: "any_strict" } });
+    body.tag_groups = groups;
+    return;
+  }
+  if (scopeTags) {
+    // Scope is a strict any-match. Caller tags, if any, are ANDed via tag_groups.
+    if (tags && tags.length) {
+      body.tag_groups = [{ tags, match: match || "any" }, { tags: scopeTags, match: "any_strict" }];
+    } else {
+      body.tags = scopeTags;
+      body.tags_match = "any_strict";
+    }
+    return;
+  }
+  if (tags && tags.length) body.tags = tags;
+  if (match) body.tags_match = match;
+}
+
+function stampMetadata(metadata, cfg, explicitDir, ident) {
+  const base = metadata && typeof metadata === "object" && !Array.isArray(metadata) ? { ...metadata } : {};
+  for (const [k, v] of Object.entries(cfg.retainMetadata || {})) {
+    if (base[k] === undefined) base[k] = v;
+  }
+  const out = applyPlaceholdersDeep(base, cfg, explicitDir);
+  if (cfg.projectScoping && ident) {
+    out.cwd = ident.cwd || "";
+    out.project_root = ident.root || "";
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function isApiJsonNotFound(err) {
+  if (!(err instanceof ToolError)) return false;
+  const status = err.details && err.details.status;
+  if (status !== 404 && status !== 405) return false;
+  const data = err.details && err.details.data;
+  return Boolean(data && typeof data === "object" && !Array.isArray(data) && "detail" in data);
+}
+
+function sessionMessageText(m) {
+  if (typeof m.content === "string") return m.content;
+  if (m.content == null) return "";
+  return JSON.stringify(m.content);
+}
+
+// Deterministic content-based ids: role + text + occurrence count (not index/timestamp).
+function sessionMessages(messages) {
+  const seen = new Map();
+  return messages.map((m) => {
+    const role = typeof m.role === "string" && m.role ? m.role : "user";
+    const text = sessionMessageText(m);
+    const key = crypto.createHash("sha1").update(role + "\n" + text).digest("hex").slice(0, 24);
+    const n = seen.get(key) || 0;
+    seen.set(key, n + 1);
+    const out = { id: typeof m.id === "string" && m.id ? m.id : "t:" + key + ":" + n, role, content: text };
+    if (m.timestamp) out.timestamp = m.timestamp;
+    if (Array.isArray(m.tool_calls)) out.tool_calls = m.tool_calls;
+    return out;
+  });
+}
+
+const SESSION_BATCH = 200;
+
+function extractSources(basedOn) {
+  const memories = basedOn && Array.isArray(basedOn.memories) ? basedOn.memories : [];
+  return memories.map((m) => {
+    if (typeof m === "string") return { id: m, document_id: null, type: null, text: "" };
+    const text = typeof m.text === "string" ? m.text : "";
+    return {
+      id: m.id ?? null,
+      document_id: m.document_id ?? null,
+      type: m.type ?? m.fact_type ?? null,
+      text: text.length > 500 ? text.slice(0, 500) : text,
+    };
+  });
+}
 
 // ---------- tool handlers ----------
 async function runTool(name, rawArgs) {
@@ -748,10 +1396,13 @@ async function runTool(name, rawArgs) {
           const item = { content: it.content };
           if (it.context ?? cfg.defaultRetainContext) item.context = it.context ?? cfg.defaultRetainContext;
           if (it.timestamp) item.timestamp = it.timestamp;
-          if (it.document_id) item.document_id = it.document_id;
-          if (mergedTags) item.tags = mergedTags;
+          if (it.document_id) item.document_id = disambiguateDocId(String(it.document_id));
+          if (mergedTags) item.tags = mergedTags.map((t) => applyPlaceholders(t, cfg, args.project_dir));
           if (it.metadata) item.metadata = it.metadata;
           if (it.observation_scopes) item.observation_scopes = it.observation_scopes;
+          const ents = normalizeEntities(it.entities ?? args.entities);
+          if (ents) item.entities = ents;
+          item.__explicitTags = Array.isArray(it.tags);
           if (it.strategy) item.strategy = it.strategy;
           if (it.update_mode) item.update_mode = it.update_mode;
           return item;
@@ -764,17 +1415,31 @@ async function runTool(name, rawArgs) {
         const ctx = args.context ?? cfg.defaultRetainContext;
         if (ctx) item.context = ctx;
         if (args.timestamp) item.timestamp = args.timestamp;
-        if (args.document_id) item.document_id = args.document_id;
+        if (args.document_id) item.document_id = disambiguateDocId(String(args.document_id));
         const tags = Array.isArray(args.tags) ? args.tags : (cfg.defaultRetainTags.length ? cfg.defaultRetainTags : undefined);
-        if (tags) item.tags = tags;
+        if (tags) item.tags = tags.map((t) => applyPlaceholders(t, cfg, args.project_dir));
         if (args.metadata) item.metadata = args.metadata;
         if (args.observation_scopes) item.observation_scopes = args.observation_scopes;
+        const ents = normalizeEntities(args.entities);
+        if (ents) item.entities = ents;
         if (args.strategy) item.strategy = args.strategy;
         if (args.update_mode) item.update_mode = args.update_mode;
         items = [item];
       }
+      for (const item of items) {
+        delete item.__explicitTags;
+        if (cfg.projectScoping) {
+          const scoped = scopeWrite(item.tags, cfg, args.project_dir);
+          item.tags = scoped.tags;
+          if (!item.observation_scopes) item.observation_scopes = scoped.observation_scopes;
+          item.metadata = stampMetadata(item.metadata, cfg, args.project_dir, scoped.ident);
+        } else {
+          const md = stampMetadata(item.metadata, cfg, args.project_dir, null);
+          if (md) item.metadata = md;
+        }
+      }
       const body = { items, async: Boolean(args.async) };
-      if (Array.isArray(args.document_tags) && args.document_tags.length > 0) body.document_tags = args.document_tags;
+      if (Array.isArray(args.document_tags) && args.document_tags.length > 0) body.document_tags = args.document_tags.map((t) => applyPlaceholders(t, cfg, args.project_dir));
       const data = await hsFetch(cfg, "POST", `/v1/default/banks/${encodeSegment(bank)}/memories`, { body });
       return {
         success: Boolean(data?.success ?? true),
@@ -798,8 +1463,7 @@ async function runTool(name, rawArgs) {
         max_tokens: args.max_tokens || 4096,
       };
       if (Array.isArray(args.types) && args.types.length > 0) body.types = args.types;
-      if (Array.isArray(args.tags) && args.tags.length > 0) body.tags = args.tags;
-      if (args.tags_match) body.tags_match = args.tags_match;
+      applyReadFilters(body, args, cfg, { isRecall: true });
       if (args.temporal_window) body.temporal_window = args.temporal_window;
       if (args.query_timestamp) body.query_timestamp = args.query_timestamp;
       if (typeof args.prefer_observations === "boolean") body.prefer_observations = args.prefer_observations;
@@ -824,9 +1488,10 @@ async function runTool(name, rawArgs) {
         max_tokens: args.max_tokens || 4096,
       };
       if (args.context) body.context = args.context;
-      if (Array.isArray(args.tags) && args.tags.length > 0) body.tags = args.tags;
-      if (args.tags_match) body.tags_match = args.tags_match;
+      applyReadFilters(body, args, cfg, { isRecall: false });
       if (Array.isArray(args.fact_types) && args.fact_types.length > 0) body.fact_types = args.fact_types;
+      const wantSources = typeof args.include_sources === "boolean" ? args.include_sources : cfg.reflectIncludeSources;
+      if (wantSources) body.include = { ...(body.include || {}), facts: {} };
       if (typeof args.abstain === "boolean") body.abstain = args.abstain;
       if (typeof args.apply_all_directives === "boolean") body.apply_all_directives = args.apply_all_directives;
       if (args.response_schema) body.response_schema = args.response_schema;
@@ -835,7 +1500,7 @@ async function runTool(name, rawArgs) {
         body,
         timeoutSecs: Math.max(cfg.timeoutSecs, 60),
       });
-      return {
+      const reflected = {
         bank_id: bank,
         text: data?.text ?? "",
         abstained: Boolean(data?.abstained ?? false),
@@ -843,6 +1508,11 @@ async function runTool(name, rawArgs) {
         structured_output: data?.structured_output ?? null,
         usage: data?.usage ?? null,
       };
+      if (wantSources) {
+        reflected.answer = reflected.text;
+        reflected.sources = extractSources(data?.based_on);
+      }
+      return reflected;
     }
 
     case "hindsight_list_memories": {
@@ -899,9 +1569,22 @@ async function runTool(name, rawArgs) {
       if (typeof args.query !== "string" || !args.query.trim()) {
         throw new ToolError("invalid_args", "'query' is required");
       }
-      const data = await hsFetch(cfg, "GET", `/v1/default/banks/${encodeSegment(bank)}/pages/search`, {
-        query: { q: args.query, limit: args.limit ?? 10 },
-      });
+      let floors = cfg.pageSearchMinScores;
+      if (args.min_scores !== undefined) floors = resolvePageSearchMinScores(args.min_scores, "min_scores");
+      const query = { q: args.query, limit: args.limit ?? 10 };
+      if (floors) query.min_scores = JSON.stringify(floors);
+      let data;
+      try {
+        data = await hsFetch(cfg, "GET", `/v1/default/banks/${encodeSegment(bank)}/pages/search`, { query });
+      } catch (e) {
+        const detail = e instanceof ToolError ? JSON.stringify(e.details?.data ?? e.message) : "";
+        if (floors && e instanceof ToolError && e.details?.status === 400 && detail.includes("min_scores")) {
+          delete query.min_scores;
+          data = await hsFetch(cfg, "GET", `/v1/default/banks/${encodeSegment(bank)}/pages/search`, { query });
+        } else {
+          throw e;
+        }
+      }
       return { bank_id: bank, ...data };
     }
 
@@ -1189,6 +1872,132 @@ async function runTool(name, rawArgs) {
       return { bank_id: bank, ...data };
     }
 
+
+    case "hindsight_ingest_document": {
+      const bank = resolveBank(args, cfg);
+      if (typeof args.title !== "string" || !args.title.trim()) throw new ToolError("invalid_args", "'title' is required");
+      if (typeof args.content !== "string" || !args.content.trim()) throw new ToolError("invalid_args", "'content' is required");
+      const docId = args.document_id ? disambiguateDocId(String(args.document_id)) : slugTitle(args.title.trim());
+      const item = { content: args.content, document_id: docId, context: args.context || "ingested document" };
+      let tags = Array.isArray(args.tags) ? args.tags.map((t) => applyPlaceholders(String(t), cfg, args.project_dir)) : [...cfg.defaultRetainTags];
+      tags = [...new Set([...tags, "source:upload"])];
+      let ident = null;
+      if (cfg.projectScoping) {
+        const scoped = scopeWrite(tags, cfg, args.project_dir);
+        tags = scoped.tags;
+        item.observation_scopes = scoped.observation_scopes;
+        ident = scoped.ident;
+      }
+      item.tags = tags;
+      const md = stampMetadata({ ...(args.metadata || {}), title: args.title.trim() }, cfg, args.project_dir, ident);
+      if (md) item.metadata = md;
+      const ents = normalizeEntities(args.entities);
+      if (ents) item.entities = ents;
+      const data = await hsFetch(cfg, "POST", "/v1/default/banks/" + encodeSegment(bank) + "/memories", { body: { items: [item], async: Boolean(args.async) } });
+      return {
+        bank_id: bank,
+        document_id: docId,
+        success: Boolean(data?.success ?? true),
+        operation_id: data?.operation_id ?? null,
+        entities_sent: ents ? ents.length : 0,
+        note: "Re-saving a title with unchanged content does not re-apply new entities until the document is reprocessed (hindsight_documents action=reprocess).",
+      };
+    }
+
+    case "hindsight_append_session": {
+      const bank = resolveBank(args, cfg);
+      if (typeof args.session_id !== "string" || !args.session_id.trim()) throw new ToolError("invalid_args", "'session_id' is required");
+      if (!Array.isArray(args.messages) || args.messages.length === 0) throw new ToolError("invalid_args", "'messages' must be a non-empty array");
+      for (const m of args.messages) {
+        if (!m || typeof m !== "object" || Array.isArray(m)) throw new ToolError("invalid_args", "Each message must be an object { role, content }");
+      }
+      const sessionId = args.session_id.trim();
+      const messages = sessionMessages(args.messages);
+
+      let tags = Array.isArray(args.tags) ? args.tags.map((t) => applyPlaceholders(String(t), cfg, args.project_dir)) : [...cfg.defaultRetainTags];
+      let observationScopes = args.observation_scopes;
+      let ident = null;
+      if (cfg.projectScoping) {
+        const scoped = scopeWrite(tags, cfg, args.project_dir);
+        tags = scoped.tags;
+        if (!observationScopes) observationScopes = scoped.observation_scopes;
+        ident = scoped.ident;
+      }
+      const metadata = stampMetadata(args.metadata, cfg, args.project_dir, ident);
+      const sessionOpts = args.session && typeof args.session === "object" && !Array.isArray(args.session) ? { ...args.session } : {};
+      if (tags.length) sessionOpts.tags = tags;
+      if (observationScopes) sessionOpts.observation_scopes = observationScopes;
+      if (metadata) sessionOpts.metadata = { ...(sessionOpts.metadata || {}), ...metadata };
+
+      const retainFallback = async (reason) => {
+        const items = messages.map((m) => {
+          const item = {
+            content: m.role + ": " + m.content,
+            document_id: "session:" + sessionId,
+            context: cfg.defaultRetainContext || "session",
+          };
+          if (m.timestamp) item.timestamp = m.timestamp;
+          if (tags.length) item.tags = tags;
+          if (observationScopes) item.observation_scopes = observationScopes;
+          if (metadata) item.metadata = metadata;
+          return item;
+        });
+        const data = await hsFetch(cfg, "POST", "/v1/default/banks/" + encodeSegment(bank) + "/memories", { body: { items, async: false } });
+        return {
+          bank_id: bank,
+          session_id: sessionId,
+          via: "retain_fallback",
+          reason,
+          messages_sent: items.length,
+          thoughts: [],
+          checking: false,
+          result: { success: Boolean(data?.success ?? true), items_count: data?.items_count ?? items.length },
+        };
+      };
+
+      if (!cfg.sessionsApi) return await retainFallback("sessionsApi is disabled (sessionsApi: false / HINDSIGHT_SESSIONS_API=false); wrote per-turn retains");
+
+      const thoughts = [];
+      let checking = false;
+      let batches = 0;
+      for (let i = 0; i < messages.length; i += SESSION_BATCH) {
+        const slice = messages.slice(i, i + SESSION_BATCH);
+        const last = i + SESSION_BATCH >= messages.length;
+        const body = { messages: slice };
+        if (last && args.turn_end === true) body.turn_end = true;
+        if (args.acked_thought !== undefined) body.acked_thought = args.acked_thought;
+        if (Object.keys(sessionOpts).length) body.session = sessionOpts;
+        try {
+          const data = await hsFetch(cfg, "POST", "/v1/default/banks/" + encodeSegment(bank) + "/sessions/" + encodeSegment(sessionId), { body });
+          batches++;
+          if (Array.isArray(data?.thoughts)) thoughts.push(...data.thoughts);
+          if (data?.checking === true) checking = true;
+        } catch (e) {
+          if (isApiJsonNotFound(e)) {
+            return await retainFallback("Sessions API returned HTTP " + e.details.status + " with a JSON API error; fell back to per-turn retain");
+          }
+          if (e instanceof ToolError && (e.details?.status === 404 || e.details?.status === 405)) {
+            throw new ToolError(
+              "sessions_unavailable",
+              "Sessions API returned HTTP " + e.details.status + " but the body is not a Hindsight JSON error (likely a proxy or gateway). Not falling back to retain, to avoid silently downgrading or duplicating writes. " + e.message,
+              e.details
+            );
+          }
+          throw e;
+        }
+      }
+      return {
+        bank_id: bank,
+        session_id: sessionId,
+        via: "sessions_api",
+        batches,
+        messages_sent: messages.length,
+        message_ids: messages.map((m) => m.id),
+        thoughts,
+        checking,
+      };
+    }
+
     default:
       throw new ToolError("not_found", `Unknown tool: ${name}`);
   }
@@ -1274,6 +2083,26 @@ function capResponse(value, maxChars) {
 }
 
 // ---------- MCP stdio JSON-RPC loop ----------
+
+function listTools() {
+  let cfg;
+  try { cfg = getConfig(); } catch { return TOOLS; }
+  if (!cfg.projectScoping) return TOOLS;
+  const tools = JSON.parse(JSON.stringify(TOOLS));
+  for (const t of tools) {
+    const props = t.inputSchema && t.inputSchema.properties;
+    if (!props) continue;
+    if (t.name === "hindsight_retain" || t.name === "hindsight_ingest_document" || t.name === "hindsight_append_session") {
+      if (props.tags) props.tags.description = "Use one project:<owner:repo> for project facts, or scope:global ONLY for shared preferences. Omit to use the current project (scope:unassigned outside a project). A write with both, or with multiple project:* tags, is rejected. Tags are retrieval hygiene, not authorization.";
+    }
+    if (t.name === "hindsight_recall" || t.name === "hindsight_reflect") {
+      props.scope = { type: "string", enum: ["current", "global", "all"], description: "Default current: current project plus scope:global. global: shared only. all: no project tag filter. Tags are retrieval hygiene, not authorization." };
+      props.project = { type: "string", description: "Optional project name to read instead of the current project (plus scope:global). Only with scope=current." };
+    }
+  }
+  return tools;
+}
+
 function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\n");
 }
@@ -1314,7 +2143,7 @@ async function handle(msg) {
       if (isNotification) return;
       return result(id, {});
     case "tools/list":
-      return result(id, { tools: TOOLS });
+      return result(id, { tools: listTools() });
     case "tools/call": {
       if (isNotification) return;
       const toolName = params && params.name;

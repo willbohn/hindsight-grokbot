@@ -1,14 +1,14 @@
 {
   "name": "hindsight-grokbot",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Cursor / Agent Plugin for self-hosted Hindsight memory with maintenance & TLC tooling",
+  "description": "Community Cursor / Agent Plugin by Will Bohn for self-hosted and Cloud Hindsight memory, with Coding Agents 0.10 features",
   "engines": {
     "node": ">=20.0.0"
   },
   "scripts": {
-    "check": "node --check server/index.mjs && node --check test/mock-hindsight.mjs && node --check test/smoke.mjs",
-    "test": "node test/smoke.mjs"
+    "check": "node --check server/index.mjs && node --check test/mock-hindsight.mjs && node --check test/smoke.mjs && node --check test/features.mjs && node --check test/integrity.mjs",
+    "test": "node test/smoke.mjs && node test/features.mjs && node test/integrity.mjs"
   }
 }

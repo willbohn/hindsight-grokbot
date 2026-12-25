@@ -1,0 +1,19 @@
+{
+  "name": "hindsight-memory",
+  "version": "0.3.0",
+  "description": "Community zero-dependency Hindsight memory plugin by Will Bohn for Grok Bot and Cursor. Supports self-hosted Hindsight and Hindsight Cloud, plus Coding Agents 0.10 features.",
+  "author": {
+    "name": "Will Bohn"
+  },
+  "homepage": "https://github.com/willbohn/hindsight-grokbot",
+  "repository": "https://github.com/willbohn/hindsight-grokbot",
+  "license": "MIT",
+  "keywords": [
+    "hindsight",
+    "memory",
+    "mcp",
+    "self-hosted"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./mcp.json"
+}
