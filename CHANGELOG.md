@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.3] - 2026-12-24
+
+### Changed
+
+- Replaced `assets/logo.svg`, 512×512 `assets/logo.png`, `assets/social-card.svg`, and 1280×640 `assets/social-card.png` with original community artwork created for `willbohn/hindsight-grokbot` (MIT License, Copyright (c) 2026 Will Bohn). No upstream Vectorize or Hindsight logo assets are bundled.
+- Updated the README brand and attribution section and `THIRD_PARTY_NOTICES.md` to describe the original community artwork and to keep the compatibility and non-affiliation notice.
+- Bumped the plugin version from 0.3.2 to 0.3.3.
+
 ## [0.3.2] - 2026-12-24
 
 Community documentation and attribution for the independent `hindsight-grokbot` plugin.
