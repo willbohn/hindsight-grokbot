@@ -1,6 +1,6 @@
 {
   "name": "hindsight-grokbot",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "Community Cursor / Agent Plugin by Will Bohn for self-hosted and Cloud Hindsight memory, with Coding Agents 0.10 features",

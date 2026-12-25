@@ -17,7 +17,7 @@
 <p align="center">
   <a href="https://github.com/willbohn/hindsight-grokbot/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/willbohn/hindsight-grokbot/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue?style=for-the-badge" /></a>
-  <img alt="Version 0.3.0" src="https://img.shields.io/badge/version-0.3.0-0f766e?style=for-the-badge" />
+  <img alt="Version 0.3.1" src="https://img.shields.io/badge/version-0.3.1-0f766e?style=for-the-badge" />
   <img alt="Node.js 20+" src="https://img.shields.io/badge/Node.js-20%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white" />
   <img alt="Community plugin" src="https://img.shields.io/badge/community-plugin-334155?style=for-the-badge" />
 </p>
