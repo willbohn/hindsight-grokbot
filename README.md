@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="assets/social-card.png" alt="hindsight-memory: community Hindsight memory plugin for Grok Bot and Cursor, with Coding Agents 0.10 features" width="100%" />
+  <img src="assets/social-card.png" alt="tyrell-hindsight: community Hindsight memory plugin for Grok Bot and Cursor, with Coding Agents 0.10 features" width="100%" />
 </p>
 
-<h1 align="center">hindsight-grokbot</h1>
+<h1 align="center">tyrell-hindsight</h1>
 
 <p align="center">
-  <img src="assets/logo.png" alt="hindsight-memory logo" width="96" height="96" />
+  <img src="assets/logo.png" alt="tyrell-hindsight logo" width="96" height="96" />
 </p>
 
 <h3 align="center">Zero-dependency Hindsight memory for Grok Bot and Cursor.</h3>
@@ -15,9 +15,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/willbohn/hindsight-grokbot/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/willbohn/hindsight-grokbot/actions/workflows/ci.yml/badge.svg" /></a>
+  <a href="https://github.com/willbohn/tyrell-hindsight/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/willbohn/tyrell-hindsight/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue?style=for-the-badge" /></a>
-  <img alt="Version 0.3.3" src="https://img.shields.io/badge/version-0.3.3-0f766e?style=for-the-badge" />
+  <img alt="Version 0.4.0" src="https://img.shields.io/badge/version-0.4.0-0f766e?style=for-the-badge" />
   <img alt="Node.js 20+" src="https://img.shields.io/badge/Node.js-20%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white" />
   <img alt="Community plugin" src="https://img.shields.io/badge/community-plugin-334155?style=for-the-badge" />
 </p>
@@ -40,7 +40,7 @@ A zero-dependency Cursor / Agent Plugin (`plugin.json` + `mcp.json` + stdio MCP 
 
 - **Hermes Agent ([hindsight-integrations/hermes](https://github.com/hindsightai/hindsight/tree/main/hindsight-integrations/hermes) / [docs](https://github.com/hindsightai/hindsight/blob/main/hindsight-docs/docs-integrations/hermes.md)):** Exposes 7 agent tools (`hindsight_retain`, `hindsight_recall`, `hindsight_reflect`, `hindsight_search_pages`, `hindsight_read_page`, `hindsight_list_pages`, `hindsight_create_page`) plus Python-runtime per-turn hooks.
 - **Hindsight's built-in MCP server ([docs](https://github.com/hindsightai/hindsight/blob/main/skills/hindsight-docs/references/developer/mcp-server.md)):** Hindsight ships a Streamable HTTP MCP server at `/mcp` and `/mcp/{bank_id}/` (27 tools in single-bank mode, 30+ in multi-bank mode) focused on memory, mental models, pages, directives, documents, and sessions.
-- **What `hindsight-grokbot` adds:**
+- **What `tyrell-hindsight` adds:**
   1. **Zero-dep stdio Agent Plugin** (`plugin.json` + `mcp.json` + `SKILL.md`)—no npm install, works directly with local Agent Plugin hosts.
   2. **Richer memory workflow than Hermes's 7 tools:** adds `prefer_observations`, `temporal_window`, `abstain`, structured `response_schema`, `hindsight_list_memories`, `hindsight_invalidate_memories` (clean soft-invalidation of wrong/duplicate facts with an audit reason), `hindsight_refresh_mental_model`, and `hindsight_directives`.
   3. **Self-hosted Maintenance & TLC tools** not bundled in Hermes or built-in `/mcp`: composite `hindsight_health` (liveness + DB readiness + `/v1/version` + stats + opt-in `POST /health/llm` probe), async queue `retry`/`cancel`, consolidation `trigger` & `recover`, document `reprocess`, per-bank `config` get/patch, and `hindsight_llm_requests` trace inspection.
@@ -121,11 +121,11 @@ npm run check
 npm test
 
 # Install locally for Cursor IDE (real directory, not a symlink)
-mkdir -p ~/.cursor/plugins/local/hindsight-memory
-cp -R plugin.json mcp.json package.json LICENSE server skills assets .cursor-plugin ~/.cursor/plugins/local/hindsight-memory/
+mkdir -p ~/.cursor/plugins/local/tyrell-hindsight
+cp -R plugin.json mcp.json package.json LICENSE server skills assets .cursor-plugin ~/.cursor/plugins/local/tyrell-hindsight/
 
 # Smoke-test the installed copy
-HINDSIGHT_SERVER_PATH=~/.cursor/plugins/local/hindsight-memory/server/index.mjs node test/smoke.mjs
+HINDSIGHT_SERVER_PATH=~/.cursor/plugins/local/tyrell-hindsight/server/index.mjs node test/smoke.mjs
 ```
 
 ## Self-Hosted Setup Notes
@@ -170,7 +170,7 @@ Create these as Grok Bot routines (scheduled tasks) that use this plugin. They a
 2. `hindsight_list_banks` to review banks and spot unexpected ones.
 3. Remind the owner to verify backups (`hindsight-admin backup` or Postgres/volume snapshots).
 
-> **Grok Bot note:** Grok Bot loads plugins from the Cursor dashboard / marketplace rather than `~/.cursor/plugins/local`. Local installation proves the plugin in Cursor IDE; to use it inside Grok Bot, connect it via your dashboard/marketplace plugin flow (or point Grok Bot's MCP settings at `node /path/to/hindsight-grokbot/server/index.mjs`).
+> **Grok Bot note:** Grok Bot loads plugins from the Cursor dashboard / marketplace rather than `~/.cursor/plugins/local`. Local installation proves the plugin in Cursor IDE; to use it inside Grok Bot, connect it via your dashboard/marketplace plugin flow (or point Grok Bot's MCP settings at `node /path/to/tyrell-hindsight/server/index.mjs`).
 
 
 ## Coding Agents 0.10
@@ -193,8 +193,10 @@ Config precedence: config file, then `HINDSIGHT_CONFIG_JSON`, then individual `H
 
 ## Brand and attribution
 
-As of v0.3.3, the logo and social card (`assets/logo.svg`, `assets/logo.png`, `assets/social-card.svg`, and `assets/social-card.png`) are original community artwork created for `willbohn/hindsight-grokbot`. They are licensed under the MIT License, Copyright (c) 2026 Will Bohn. No upstream Vectorize or Hindsight logo assets are bundled. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+As of v0.4.0, the logo (`assets/logo.svg` and `assets/logo.png`) is the approved Hindsight eye mark restored from `v0.3.2`. The social card (`assets/social-card.svg` and `assets/social-card.png`) uses that eye mark with the distinct title `tyrell-hindsight`. The eye mark is derived from the Hindsight artwork distributed in [hindsightai/hindsight](https://github.com/hindsightai/hindsight), under the MIT License, Copyright (c) 2025 Vectorize AI, Inc. The notice is reproduced in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-"Hindsight" belongs to Vectorize AI, Inc. / Hindsight AI. It is used here only in text to identify compatibility with Hindsight. This repository is an independent, unofficial community plugin by Will Bohn. It is not affiliated with, sponsored by, or endorsed by Vectorize AI, Inc. or Hindsight AI.
+Hindsight AI granted written permission on December 25, 2026 to use the Hindsight eye mark for this distinct, unofficial community plugin, and asked that the name not be confused with official Hindsight plugins.
+
+"Hindsight" and the Hindsight mark belong to Vectorize AI, Inc. / Hindsight AI. They are used here only to identify compatibility with Hindsight. `tyrell-hindsight` is an independent, unofficial community plugin by Will Bohn / Tyrell Nexus Corp. It is not affiliated with, sponsored by, or endorsed by Vectorize AI, Inc. or Hindsight AI.
 
 See also [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).

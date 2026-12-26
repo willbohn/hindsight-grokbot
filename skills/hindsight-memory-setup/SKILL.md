@@ -1,9 +1,9 @@
 ---
 name: hindsight-memory-setup
-description: Use when configuring the hindsight-memory plugin for Hindsight Cloud or a self-hosted Hindsight server, including bank names, tokens, and the optional coding-agent config file.
+description: Use when configuring the tyrell-hindsight plugin for Hindsight Cloud or a self-hosted Hindsight server, including bank names, tokens, and the optional coding-agent config file.
 ---
 
-# Set up hindsight-memory
+# Set up tyrell-hindsight
 
 This is Will Bohn's community plugin. It is not an official Hindsight or Vectorize release.
 

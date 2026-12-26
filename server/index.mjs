@@ -7,8 +7,8 @@ import { exec } from "node:child_process";
 // Hindsight Memory MCP server: zero-dependency stdio JSON-RPC (MCP) client for self-hosted Hindsight.
 // Endpoints and schemas verified against hindsightai/hindsight hindsight-api-slim/hindsight_api/api/http.py.
 
-const SERVER_NAME = "hindsight-memory";
-const SERVER_VERSION = "0.3.3";
+const SERVER_NAME = "tyrell-hindsight";
+const SERVER_VERSION = "0.4.0";
 const DEFAULT_API_URL = "http://localhost:8888";
 const DEFAULT_BANK_ID = "default";
 const DEFAULT_TIMEOUT_SECS = 30;
@@ -33,7 +33,7 @@ function envValue(name) {
 // Precedence (low -> high): config file, HINDSIGHT_CONFIG_JSON, individual HINDSIGHT_* env vars.
 // Existing 0.2.0 env vars keep their meaning.
 function warn(msg) {
-  process.stderr.write("hindsight-memory: " + msg + "\n");
+  process.stderr.write("tyrell-hindsight: " + msg + "\n");
 }
 
 function readJsonObjectFile(file) {

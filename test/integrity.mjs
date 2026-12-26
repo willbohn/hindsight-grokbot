@@ -80,17 +80,17 @@ for (const text of skillTexts) {
 
 for (const manifestPath of ["plugin.json", ".cursor-plugin/plugin.json"]) {
   const m = JSON.parse(read(manifestPath));
-  assert.equal(m.name, "hindsight-memory");
+  assert.equal(m.name, "tyrell-hindsight");
   assert.match(m.name, /^[a-z0-9]+(?:-[a-z0-9]+)*$/);
-  assert.equal(m.version, "0.3.3");
+  assert.equal(m.version, "0.4.0");
   assert.equal(m.license, "MIT");
   assert.equal(m.author.name, "Will Bohn");
   assert.ok(m.description);
 }
-assert.equal(JSON.parse(read("package.json")).version, "0.3.3");
+assert.equal(JSON.parse(read("package.json")).version, "0.4.0");
 
 const mcp = JSON.parse(read("mcp.json"));
-const server = mcp.mcpServers["hindsight-memory"];
+const server = mcp.mcpServers["tyrell-hindsight"];
 assert.equal(server.command, "node");
 for (const arg of server.args) {
   assert.ok(!arg.includes(".."), "parent path in " + arg);

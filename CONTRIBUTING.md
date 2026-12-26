@@ -1,6 +1,6 @@
-# Contributing to hindsight-grokbot
+# Contributing to tyrell-hindsight
 
-Thanks for helping improve `hindsight-grokbot`. Bug reports, docs, and tests for this community plugin are welcome. By participating, you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+Thanks for helping improve `tyrell-hindsight`. Bug reports, docs, and tests for this community plugin are welcome. By participating, you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 This repository is an independent, unofficial community plugin by Will Bohn. It is not affiliated with or endorsed by Hindsight AI or Vectorize AI, Inc.
 

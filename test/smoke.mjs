@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Full stdio MCP smoke test for hindsight-grokbot.
+// Full stdio MCP smoke test for tyrell-hindsight.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import net from "node:net";
@@ -87,8 +87,8 @@ async function run() {
   });
 
   const init = await client.send("initialize", { protocolVersion: "2025-06-18", clientInfo: { name: "smoke", version: "1" }, capabilities: {} });
-  assert.equal(init.result.serverInfo.name, "hindsight-memory");
-  assert.equal(init.result.serverInfo.version, "0.3.3");
+  assert.equal(init.result.serverInfo.name, "tyrell-hindsight");
+  assert.equal(init.result.serverInfo.version, "0.4.0");
   assert.equal(init.result.protocolVersion, "2025-06-18", "supported client protocol version is echoed");
   client.raw(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
 

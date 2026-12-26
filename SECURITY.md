@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-`hindsight-grokbot` is pre-1.0. Security fixes land on the `main` branch, and only the latest commit on `main` is supported.
+`tyrell-hindsight` is pre-1.0. Security fixes land on the `main` branch, and only the latest commit on `main` is supported.
 
 | Version | Supported |
 |---|---|
@@ -15,8 +15,8 @@ Please **do not open a public issue** for security problems, and do not post pro
 
 Report vulnerabilities privately through GitHub Private Vulnerability Reporting:
 
-1. Go to the [Security tab of willbohn/hindsight-grokbot](https://github.com/willbohn/hindsight-grokbot/security).
-2. Click **Report a vulnerability** ([direct link](https://github.com/willbohn/hindsight-grokbot/security/advisories/new)).
+1. Go to the [Security tab of willbohn/tyrell-hindsight](https://github.com/willbohn/tyrell-hindsight/security).
+2. Click **Report a vulnerability** ([direct link](https://github.com/willbohn/tyrell-hindsight/security/advisories/new)).
 
 Please include:
 
