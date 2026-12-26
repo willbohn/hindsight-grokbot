@@ -39,8 +39,8 @@ function waitFor(id, timeoutMs = 5000) {
 
 child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", clientInfo: { name: "ci", version: "1" }, capabilities: {} } }) + "\n");
 const init = await waitFor(1);
-assert.equal(init.result.serverInfo.name, "hindsight-memory");
-assert.equal(init.result.serverInfo.version, "0.3.3");
+assert.equal(init.result.serverInfo.name, "tyrell-hindsight");
+assert.equal(init.result.serverInfo.version, "0.4.0");
 assert.equal(init.result.protocolVersion, "2025-06-18");
 
 child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
@@ -53,4 +53,4 @@ for (const tool of list.result.tools) {
 
 child.stdin.end();
 await new Promise((resolve) => child.once("exit", resolve));
-console.log("PASS handshake: hindsight-memory 0.3.3, 22 annotated tools");
+console.log("PASS handshake: tyrell-hindsight 0.4.0, 22 annotated tools");

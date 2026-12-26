@@ -59,8 +59,8 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the maintainers of `willbohn/hindsight-grokbot` by opening an issue at
-<https://github.com/willbohn/hindsight-grokbot/issues>. If the report concerns a
+reported to the maintainers of `willbohn/tyrell-hindsight` by opening an issue at
+<https://github.com/willbohn/tyrell-hindsight/issues>. If the report concerns a
 maintainer or should not be public, contact the repository owner, Will Bohn,
 through the contact details on their GitHub profile
 (<https://github.com/willbohn>). All complaints will be reviewed and

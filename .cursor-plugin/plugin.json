@@ -1,12 +1,12 @@
 {
-  "name": "hindsight-memory",
-  "version": "0.3.3",
+  "name": "tyrell-hindsight",
+  "version": "0.4.0",
   "description": "Community zero-dependency Hindsight memory plugin by Will Bohn for Grok Bot and Cursor. Supports self-hosted Hindsight and Hindsight Cloud, plus Coding Agents 0.10 features.",
   "author": {
     "name": "Will Bohn"
   },
-  "homepage": "https://github.com/willbohn/hindsight-grokbot",
-  "repository": "https://github.com/willbohn/hindsight-grokbot",
+  "homepage": "https://github.com/willbohn/tyrell-hindsight",
+  "repository": "https://github.com/willbohn/tyrell-hindsight",
   "license": "MIT",
   "keywords": [
     "hindsight",
@@ -17,5 +17,5 @@
   "skills": "./skills/",
   "mcpServers": "./mcp.json",
   "logo": "assets/logo.png",
-  "displayName": "Hindsight Memory"
+  "displayName": "tyrell-hindsight"
 }

@@ -257,13 +257,13 @@ async function run() {
   {
     const mock = await startMockHindsight();
     const base = tmpHome();
-    const httpsRepo = writeGitRepo(path.join(base, "https-repo"), "https://user:secret@github.com/willbohn/hindsight-grokbot.git?foo=1#frag");
-    const sshRepo = writeGitRepo(path.join(base, "ssh-repo"), "git@github.com:willbohn/hindsight-grokbot.git");
+    const httpsRepo = writeGitRepo(path.join(base, "https-repo"), "https://user:secret@github.com/willbohn/tyrell-hindsight.git?foo=1#frag");
+    const sshRepo = writeGitRepo(path.join(base, "ssh-repo"), "git@github.com:willbohn/tyrell-hindsight.git");
     const sshUrlRepo = writeGitRepo(path.join(base, "sshurl-repo"), "ssh://git@github.com/acme/widgets.git");
     const noOrigin = writeGitRepo(path.join(base, "no-origin"), null);
 
     // linked worktree
-    const main = writeGitRepo(path.join(base, "main-repo"), "https://github.com/willbohn/hindsight-grokbot.git");
+    const main = writeGitRepo(path.join(base, "main-repo"), "https://github.com/willbohn/tyrell-hindsight.git");
     const wtGit = path.join(main, ".git", "worktrees", "wt");
     fs.mkdirSync(wtGit, { recursive: true });
     fs.writeFileSync(path.join(wtGit, "commondir"), "../..\n");
@@ -277,17 +277,17 @@ async function run() {
       assert.equal(r.isError, false, r.text);
       return decodeURIComponent(mock.requests.at(-1).path.split("/banks/")[1].split("/")[0]);
     };
-    assert.equal(await call(httpsRepo), "grok::willbohn:hindsight-grokbot");
-    assert.equal(await call(sshRepo), "grok::willbohn:hindsight-grokbot");
+    assert.equal(await call(httpsRepo), "grok::willbohn:tyrell-hindsight");
+    assert.equal(await call(sshRepo), "grok::willbohn:tyrell-hindsight");
     assert.equal(await call(sshUrlRepo), "grok::acme:widgets");
-    assert.equal(await call(wt), "grok::willbohn:hindsight-grokbot");
+    assert.equal(await call(wt), "grok::willbohn:tyrell-hindsight");
     assert.equal(await call(noOrigin), "grok::unknown");
 
     const owner = startClient({ HOME: home, HINDSIGHT_API_URL: mock.url, HINDSIGHT_BANK_ID: "{gitOwner}--{repoUrl}", HINDSIGHT_MCP_PROJECT_CWD: httpsRepo });
     const rs = await owner.callTool("hindsight_bank_stats");
     assert.equal(rs.isError, false, rs.text);
     const bank = decodeURIComponent(mock.requests.at(-1).path.split("/banks/")[1].split("/")[0]);
-    assert.equal(bank, "willbohn--https://github.com/willbohn/hindsight-grokbot.git");
+    assert.equal(bank, "willbohn--https://github.com/willbohn/tyrell-hindsight.git");
     assert.ok(!bank.includes("secret"));
     await owner.close();
 
@@ -300,8 +300,8 @@ async function run() {
     // tags + metadata templates
     const tagged = startClient({ HOME: home, HINDSIGHT_API_URL: mock.url, HINDSIGHT_RETAIN_TAGS: "repo:{gitRepoFullName}", HINDSIGHT_MCP_PROJECT_CWD: sshRepo });
     await tagged.callTool("hindsight_retain", { content: "x", metadata: { origin: "{repoUrl}" } });
-    assert.deepEqual(mock.requests.at(-1).body.items[0].tags, ["repo:willbohn:hindsight-grokbot"]);
-    assert.equal(mock.requests.at(-1).body.items[0].metadata.origin, "github.com:willbohn/hindsight-grokbot.git");
+    assert.deepEqual(mock.requests.at(-1).body.items[0].tags, ["repo:willbohn:tyrell-hindsight"]);
+    assert.equal(mock.requests.at(-1).body.items[0].metadata.origin, "github.com:willbohn/tyrell-hindsight.git");
     await tagged.close();
     await c.close();
     await mock.close();
@@ -437,7 +437,7 @@ async function run() {
   {
     const mock = await startMockHindsight();
     const base = tmpHome();
-    const repo = writeGitRepo(path.join(base, "proj"), "git@github.com:willbohn/hindsight-grokbot.git");
+    const repo = writeGitRepo(path.join(base, "proj"), "git@github.com:willbohn/tyrell-hindsight.git");
     const c = startClient({ HOME: home, HINDSIGHT_API_URL: mock.url, HINDSIGHT_PROJECT_SCOPING: "true", HINDSIGHT_MCP_PROJECT_CWD: repo });
     const list = await c.send("tools/list");
     const recallTool = list.result.tools.find((t) => t.name === "hindsight_recall");
@@ -455,7 +455,7 @@ async function run() {
     const kept = await c.callTool("hindsight_retain", { content: "x" });
     assert.equal(kept.isError, false, kept.text);
     const item = mock.requests.at(-1).body.items[0];
-    assert.ok(item.tags.includes("project:willbohn:hindsight-grokbot"), JSON.stringify(item.tags));
+    assert.ok(item.tags.includes("project:willbohn:tyrell-hindsight"), JSON.stringify(item.tags));
     assert.equal(item.metadata.project_root, repo);
     assert.ok(item.metadata.cwd);
 
@@ -466,11 +466,11 @@ async function run() {
     const sess = await c.callTool("hindsight_append_session", { session_id: "sc", messages: [{ role: "user", content: "hi" }] });
     assert.equal(sess.isError, false, sess.text);
     const sreq = mock.requests.at(-1);
-    assert.ok(sreq.body.session.tags.includes("project:willbohn:hindsight-grokbot"));
-    assert.deepEqual(sreq.body.session.observation_scopes, [["project:willbohn:hindsight-grokbot"]]);
+    assert.ok(sreq.body.session.tags.includes("project:willbohn:tyrell-hindsight"));
+    assert.deepEqual(sreq.body.session.observation_scopes, [["project:willbohn:tyrell-hindsight"]]);
 
     await c.callTool("hindsight_recall", { query: "q" });
-    assert.deepEqual(mock.requests.at(-1).body.tags, ["scope:global", "project:willbohn:hindsight-grokbot"]);
+    assert.deepEqual(mock.requests.at(-1).body.tags, ["scope:global", "project:willbohn:tyrell-hindsight"]);
     assert.equal(mock.requests.at(-1).body.tags_match, "any_strict");
     await c.callTool("hindsight_recall", { query: "q", scope: "global" });
     assert.deepEqual(mock.requests.at(-1).body.tags, ["scope:global"]);
@@ -493,7 +493,7 @@ async function run() {
     await ex.callTool("hindsight_recall", { query: "q" });
     const groups = mock.requests.at(-1).body.tag_groups;
     assert.ok(Array.isArray(groups), JSON.stringify(mock.requests.at(-1).body));
-    assert.deepEqual(groups[0], { tags: ["scope:global", "project:willbohn:hindsight-grokbot"], match: "any_strict" });
+    assert.deepEqual(groups[0], { tags: ["scope:global", "project:willbohn:tyrell-hindsight"], match: "any_strict" });
     assert.deepEqual(groups[1], { not: { tags: ["draft"], match: "any_strict" } });
     assert.equal(mock.requests.at(-1).body.tags, undefined);
     await ex.close();

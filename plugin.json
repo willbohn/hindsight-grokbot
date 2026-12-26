@@ -1,12 +1,12 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "hindsight-memory",
-  "version": "0.3.3",
+  "name": "tyrell-hindsight",
+  "version": "0.4.0",
   "description": "Community zero-dependency Hindsight memory plugin by Will Bohn for Grok Bot and Cursor: self-hosted and Cloud, Coding Agents 0.10 Sessions API, reflect sources, entities, recall tag groups, git origin placeholders, redirect-safe auth, page search floor, and optional project scoping.",
   "author": {
     "name": "Will Bohn"
   },
-  "homepage": "https://github.com/willbohn/hindsight-grokbot",
+  "homepage": "https://github.com/willbohn/tyrell-hindsight",
   "license": "MIT",
   "keywords": [
     "hindsight",
@@ -17,9 +17,9 @@
     "mcp"
   ],
   "extensions": {
-    "com.willbohn.hindsight-memory": {
+    "com.willbohn.tyrell-hindsight": {
       "configuration": "Set HINDSIGHT_API_URL (default http://localhost:8888) and HINDSIGHT_BANK_ID (default 'default') in the environment that launches the MCP server. Optional: HINDSIGHT_API_KEY (Bearer token if auth is enabled on your self-hosted instance), HINDSIGHT_TIMEOUT_SECS (or HINDSIGHT_TIMEOUT, default 30), HINDSIGHT_MAX_RESPONSE_CHARS (default 60000), HINDSIGHT_RETAIN_TAGS (comma-separated default tags), HINDSIGHT_RETAIN_CONTEXT (default retain context label). Unexpanded VAR placeholders in mcp.json are safely ignored."
     }
   },
-  "repository": "https://github.com/willbohn/hindsight-grokbot"
+  "repository": "https://github.com/willbohn/tyrell-hindsight"
 }
